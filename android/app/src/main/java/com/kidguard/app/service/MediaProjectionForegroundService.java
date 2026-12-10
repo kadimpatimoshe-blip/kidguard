@@ -126,12 +126,18 @@ public class MediaProjectionForegroundService extends Service {
         }
 
         if (!ACTION_START.equals(intent.getAction())) {
+            if (mediaProjection == null) {
+                stopSelf(startId);
+            }
             return START_NOT_STICKY;
         }
 
         String incomingDeviceId = normalizeDeviceId(intent.getStringExtra(EXTRA_DEVICE_ID));
         if (incomingDeviceId == null) {
             reportError("A valid device ID is required to start screen sharing.");
+            if (mediaProjection == null) {
+                stopSelf(startId);
+            }
             return START_NOT_STICKY;
         }
 
