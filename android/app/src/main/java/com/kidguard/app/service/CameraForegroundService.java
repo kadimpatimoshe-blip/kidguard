@@ -308,6 +308,9 @@ public class CameraForegroundService extends Service {
                 runOnSignalingExecutor(() -> switchCamera(requestedFacing, null, false));
             }
             renewWakeLockIfNeeded();
+            if (!starting && peerConnection != null) {
+                runOnSignalingExecutor(this::pollSignaling);
+            }
             sendStatus(starting ? "starting" : "started", null);
             return isRestartableMode(mode) ? START_STICKY : START_NOT_STICKY;
         }
@@ -626,8 +629,6 @@ public class CameraForegroundService extends Service {
             initialState.put("deviceId", deviceId);
             initialState.put("startedAt", now);
             initialState.put("updatedAt", now);
-            initialState.put("offer", JSONObject.NULL);
-            initialState.put("answer", JSONObject.NULL);
             lastStreamStatusUpdateAt = now;
 
             if (stopped) return;

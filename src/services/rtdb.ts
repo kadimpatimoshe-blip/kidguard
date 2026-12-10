@@ -362,10 +362,6 @@ export const startStreamNode = async (
     status: "active",
     startedAt: now,
     updatedAt: now,
-    offer: null,
-    answer: null,
-    childCandidates: null,
-    parentCandidates: null,
     ...streamMetadata(code, metadata),
   });
 };

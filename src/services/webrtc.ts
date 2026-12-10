@@ -397,17 +397,64 @@ export const startWebRTC = async (
         cleanup();
         return { peerConnection: null, cleanup };
       }
-      const { stream } = await acquireAndConfigureMediaStream(peer, {
-        mode, cameraFacing: options.cameraFacing, existingStream: options.existingStream, isCleanedUp: isSessionInactive,
-        onStatusChange: options.onStatusChange, onLocalStream: options.onLocalStream,
-        onStream: options.onStream, onError: options.onError,
-      });
-      if (!stream || isSessionInactive()) {
-        if (!options.existingStream) stream?.getTracks().forEach((t) => t.stop());
-        cleanup();
-        return { peerConnection: null, cleanup };
+      unsubs.push(
+        watchSDP(cleanCode, mode, 'offer', async (offer) => {
+          if (isSessionInactive() || peer.signalingState === 'closed' || peer.currentRemoteDescription || settingRemote) return;
+          settingRemote = true;
+          try {
+            await peer.setRemoteDescription(new RTCSessionDescription(offer));
+            if (isSessionInactive()) return;
+            const { stream } = await acquireAndConfigureMediaStream(peer, {
+              mode, cameraFacing: options.cameraFacing, existingStream: options.existingStream,
+              isCleanedUp: isSessionInactive, onStatusChange: options.onStatusChange,
+              onLocalStream: options.onLocalStream, onStream: options.onStream, onError: options.onError,
+            });
+            if (!stream || isSessionInactive()) {
+              if (!options.existingStream) stream?.getTracks().forEach((track) => track.stop());
+              cleanup();
+              return;
+            }
+            localStream = stream;
+            const answer = await peer.createAnswer();
+            if (isSessionInactive()) return;
+            await peer.setLocalDescription(answer);
+            if (isSessionInactive()) return;
+            await sendSDP(cleanCode, mode, 'answer', answer, isSessionInactive, metadata);
+          } catch (error) {
+            cleanup();
+            options.onError?.(error instanceof Error ? error : new Error(String(error)));
+            return;
+          } finally {
+            settingRemote = false;
+          }
+          await flushIce();
+        })
+      );
+    } else {
+      if (mode === 'audio') {
+        peer.addTransceiver('audio', { direction: 'recvonly' });
+      } else {
+        peer.addTransceiver('video', { direction: 'recvonly' });
+        peer.addTransceiver('audio', { direction: 'recvonly' });
       }
-      localStream = stream;
+
+      unsubs.push(
+        watchSDP(cleanCode, mode, 'answer', async (answer) => {
+          if (isSessionInactive() || peer.signalingState === 'closed' || peer.currentRemoteDescription || settingRemote) return;
+          settingRemote = true;
+          try {
+            await peer.setRemoteDescription(new RTCSessionDescription(answer));
+          } catch (error) {
+            cleanup();
+            options.onError?.(error instanceof Error ? error : new Error(String(error)));
+            return;
+          } finally {
+            settingRemote = false;
+          }
+          await flushIce();
+        })
+      );
+
       const offer = await peer.createOffer();
       if (isSessionInactive() || peer.signalingState === 'closed') {
         cleanup();
@@ -419,29 +466,6 @@ export const startWebRTC = async (
         return { peerConnection: null, cleanup };
       }
       await sendSDP(cleanCode, mode, 'offer', offer, isSessionInactive, metadata);
-
-      unsubs.push(
-        watchSDP(cleanCode, mode, 'answer', async (ans) => {
-          if (isSessionInactive() || peer.signalingState === 'closed' || peer.currentRemoteDescription || settingRemote) return;
-          settingRemote = true;
-          try { await peer.setRemoteDescription(new RTCSessionDescription(ans)); } finally { settingRemote = false; }
-          await flushIce();
-        })
-      );
-    } else {
-      unsubs.push(
-        watchSDP(cleanCode, mode, 'offer', async (offSdp) => {
-          if (isSessionInactive() || peer.signalingState === 'closed' || peer.currentRemoteDescription || settingRemote) return;
-          settingRemote = true;
-          try { await peer.setRemoteDescription(new RTCSessionDescription(offSdp)); } catch { return; } finally { settingRemote = false; }
-          const ans = await peer.createAnswer();
-          if (isSessionInactive()) return;
-          await peer.setLocalDescription(ans);
-          if (isSessionInactive()) return;
-          await sendSDP(cleanCode, mode, 'answer', ans, isSessionInactive, metadata);
-          await flushIce();
-        })
-      );
     }
   } catch (err: any) {
     cleanup();
@@ -469,11 +493,14 @@ export const startParentWebRTCSession = async (
   let active: ManagedWebRTCSession | null = null;
   let stopTimer: any = null;
   let closed = false;
+  let initGeneration = 0;
 
   const init = async () => {
+    const currentInitGeneration = ++initGeneration;
     const isSessionCancelled = () =>
       closed || auth.currentUser === null || options.isCancelled?.() === true ||
-      parentSessionGenerations.get(sessionKey) !== sessionGeneration;
+      parentSessionGenerations.get(sessionKey) !== sessionGeneration ||
+      initGeneration !== currentInitGeneration;
     if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
     active?.cleanup(); active = null;
     if (isSessionCancelled()) return;
@@ -481,22 +508,23 @@ export const startParentWebRTCSession = async (
     await stopStreamNode(code, mode, isSessionCancelled, metadata);
     if (isSessionCancelled()) return;
 
-    active = await startWebRTC(code, false, {
+    const session = await startWebRTC(code, false, {
       mode, parentUid, deviceId: code, cameraFacing: facing, onRemoteStream: options.onStream,
       onStatusChange: options.onStatusChange, onError: options.onError,
       onConnectionStateChange: options.onConnectionStateChange,
       isCancelled: isSessionCancelled,
     });
     if (isSessionCancelled()) {
-      active.cleanup();
-      active = null;
+      session.cleanup();
       return;
     }
+    active = session;
     try {
       await sendCmd(code, mode === 'audio' ? 'startAudio' : 'startCamera', {
         command: mode === 'audio' ? 'startAudio' : 'startStream', parentUid, childId, cameraFacing: facing,
       }, isSessionCancelled);
     } catch (err: any) {
+      if (isSessionCancelled()) return;
       options.onError?.(err instanceof Error ? err : new Error(String(err)));
       throw err;
     }
@@ -522,15 +550,27 @@ export const startParentWebRTCSession = async (
     cleanup: () => {
       if (closed) return;
       closed = true;
+      initGeneration += 1;
       if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
       active?.cleanup(); active = null;
       stopTimer = setTimeout(() => {
-        if (auth.currentUser && parentSessionGenerations.get(sessionKey) === sessionGeneration) {
+        stopTimer = null;
+        const isCurrentSession = () => parentSessionGenerations.get(sessionKey) === sessionGeneration;
+        if (!isCurrentSession()) return;
+        if (!auth.currentUser) {
           parentSessionGenerations.delete(sessionKey);
-          sendCmd(code, mode === 'audio' ? 'stopAudio' : 'stopStream', { parentUid, childId }, () =>
-            !auth.currentUser
-          ).catch(() => {});
+          return;
         }
+        void sendCmd(
+          code,
+          mode === 'audio' ? 'stopAudio' : 'stopStream',
+          { parentUid, childId },
+          () => !auth.currentUser || !isCurrentSession()
+        ).catch((error: unknown) => {
+          console.error('[KidGuard] Failed to stop the child stream after parent cleanup:', error);
+        }).finally(() => {
+          if (isCurrentSession()) parentSessionGenerations.delete(sessionKey);
+        });
       }, 0);
     },
   };

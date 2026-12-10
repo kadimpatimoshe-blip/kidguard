@@ -1400,6 +1400,11 @@ const AppContent: React.FC = () => {
           setCameraStreamActive(true);
           setCameraSessionRequest((request) => request + 1);
           showToast('Parent started Remote Camera stream');
+        } else if (
+          Capacitor.getPlatform() === 'android' &&
+          Capacitor.isPluginAvailable('NativeScreenCapture')
+        ) {
+          setCameraSessionRequest((request) => request + 1);
         } else if (requestedFacing && cameraVideoSenderRef.current) {
           void handleSwitchCameraFast(requestedFacing);
         }
