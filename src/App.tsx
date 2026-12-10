@@ -1232,7 +1232,7 @@ const AppContent: React.FC = () => {
     setAudioSignalingStatus('');
   }, []);
 
-  const teardownChildRuntime = useCallback(async ({ clearSession }: { clearSession: boolean }) => {
+  const teardownChildRuntime = useCallback(async () => {
     childSessionStoppedRef.current = true;
     screenCaptureDesiredRef.current = false;
     cameraStartRequestedRef.current = false;
@@ -1245,12 +1245,8 @@ const AppContent: React.FC = () => {
     setSelectedRole(null);
 
     const listenerHandles = nativeListenerHandlesRef.current.splice(0);
-    try {
-      await Promise.all(listenerHandles.map((handle) => handle.remove()));
-      await syncChildTelemetryInFlightRef.current;
-    } finally {
-      if (clearSession) await stopNativeChildServices();
-    }
+    await Promise.all(listenerHandles.map((handle) => handle.remove()));
+    await syncChildTelemetryInFlightRef.current;
   }, [cleanupAudioWebRTC, cleanupCameraHardware]);
 
   useEffect(
@@ -2019,6 +2015,12 @@ const AppContent: React.FC = () => {
         return;
       }
     }
+    try {
+      await stopNativeChildServices();
+    } catch (error) {
+      teardownError = error;
+      console.error('[KidGuard] Failed to stop native child services before sign-out:', error);
+    }
     await fbSignOut();
     setCurrentUser(null);
     setIsAuthenticated(false);
@@ -2040,10 +2042,6 @@ const AppContent: React.FC = () => {
   const handleSwitchRole = () => {
     childSessionStoppedRef.current = true;
     cleanupAudioWebRTC();
-    void stopNativeChildServices().catch((error) => {
-      console.error('[KidGuard] Failed to stop native child services:', error);
-      showToast('Unable to stop native child services.');
-    });
     screenCaptureDesiredRef.current = false;
     cleanupCameraHardware();
     stopCachedScreenStream();
@@ -2139,6 +2137,15 @@ const AppContent: React.FC = () => {
       currentUser.uid
     );
     if (!ok) return showToast('Failed to unlink device. Check console logs.');
+    let nativeStopFailed = false;
+    if ((device.deviceId || device.childId) === childHardwareId) {
+      try {
+        await stopNativeChildServices();
+      } catch (error) {
+        console.error('[KidGuard] Failed to stop native child services after unlink:', error);
+        nativeStopFailed = true;
+      }
+    }
     const code = normalizeDeviceCode(device);
     setDevices((prev) =>
       prev.filter((d) => d.childId !== device.childId && d.deviceId !== device.deviceId)
@@ -2153,7 +2160,11 @@ const AppContent: React.FC = () => {
       }
     }
     setSelectedChildIds((prev) => prev.filter((id) => id !== device.childId));
-    showToast(`Unlinked ${device.deviceModelName}`);
+    showToast(
+      nativeStopFailed
+        ? `Unlinked ${device.deviceModelName}, but native services could not be stopped.`
+        : `Unlinked ${device.deviceModelName}`
+    );
   };
 
   // ----------------------------------------------------

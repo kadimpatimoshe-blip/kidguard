@@ -1,5 +1,6 @@
 package com.kidguard.app.plugin;
 
+import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -48,10 +49,17 @@ public class NativeScreenCapturePlugin extends Plugin {
     private static final String TAG = "NativeScreenCapturePlugin";
 
     private BroadcastReceiver screenCaptureReceiver;
+    private boolean screenCaptureReceiverRegistered;
     private boolean projectionStartPending;
 
     @Override
     public void load() {
+        Context context = getContext();
+        if (context == null) {
+            Log.e(TAG, "Unable to register screen capture receiver because plugin context is unavailable.");
+            return;
+        }
+
         IntentFilter filter = new IntentFilter(MediaProjectionForegroundService.ACTION_EVENT);
         filter.addAction(MediaProjectionForegroundService.ACTION_FRAME);
         filter.addAction(CameraForegroundService.ACTION_EVENT);
@@ -93,10 +101,16 @@ public class NativeScreenCapturePlugin extends Plugin {
                     notifyListeners("status", event);
                 }
             };
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            getContext().registerReceiver(screenCaptureReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            getContext().registerReceiver(screenCaptureReceiver, filter);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(screenCaptureReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                context.registerReceiver(screenCaptureReceiver, filter);
+            }
+            screenCaptureReceiverRegistered = true;
+        } catch (RuntimeException error) {
+            screenCaptureReceiver = null;
+            Log.e(TAG, "Unable to register screen capture receiver.", error);
         }
     }
 
@@ -156,6 +170,10 @@ public class NativeScreenCapturePlugin extends Plugin {
     @PluginMethod
     public void getBackgroundSetupStatus(PluginCall call) {
         Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to read background setup status because plugin context is unavailable.");
+            return;
+        }
         PowerManager powerManager = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         boolean locationGranted =
                 context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -187,8 +205,18 @@ public class NativeScreenCapturePlugin extends Plugin {
     @PluginMethod
     public void requestBatteryOptimizationExemption(PluginCall call) {
         Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to open battery optimization settings because plugin context is unavailable.");
+            return;
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             call.resolve();
+            return;
+        }
+
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Unable to open battery optimization settings because the activity is unavailable.");
             return;
         }
 
@@ -202,11 +230,11 @@ public class NativeScreenCapturePlugin extends Plugin {
         try {
             Intent request = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
                     .setData(Uri.parse("package:" + context.getPackageName()));
-            getActivity().startActivity(request);
+            activity.startActivity(request);
             call.resolve();
         } catch (RuntimeException requestError) {
             try {
-                getActivity().startActivity(
+                activity.startActivity(
                         new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                 );
                 call.resolve();
@@ -222,10 +250,20 @@ public class NativeScreenCapturePlugin extends Plugin {
 
     @PluginMethod
     public void openAppSettings(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to open KidGuard app settings because plugin context is unavailable.");
+            return;
+        }
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Unable to open KidGuard app settings because the activity is unavailable.");
+            return;
+        }
         try {
             Intent settingsIntent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                    .setData(Uri.parse("package:" + getContext().getPackageName()));
-            getActivity().startActivity(settingsIntent);
+                    .setData(Uri.parse("package:" + context.getPackageName()));
+            activity.startActivity(settingsIntent);
             call.resolve();
         } catch (RuntimeException error) {
             call.reject("Unable to open KidGuard app settings: " + error.getMessage(), error);
@@ -269,6 +307,10 @@ public class NativeScreenCapturePlugin extends Plugin {
             return;
         }
         Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to start the native " + mode + " stream because plugin context is unavailable.");
+            return;
+        }
         if ("camera".equals(mode) &&
                 !isPermissionGranted(context, Manifest.permission.CAMERA)) {
             call.reject("Camera permission is required to start camera streaming.");
@@ -329,8 +371,12 @@ public class NativeScreenCapturePlugin extends Plugin {
             String mode
     ) {
         Context context = getContext();
-        CameraForegroundService.clearSavedStreamConfiguration(context, mode);
+        if (context == null) {
+            call.reject("Unable to stop the native " + mode + " stream because plugin context is unavailable.");
+            return;
+        }
         try {
+            CameraForegroundService.clearSavedStreamConfiguration(context, mode);
             boolean stopped = serviceClass == AudioForegroundService.class
                     ? NativeStreamBridge.stopAudioService(context)
                     : NativeStreamBridge.stopCameraService(context);
@@ -376,7 +422,13 @@ public class NativeScreenCapturePlugin extends Plugin {
             return;
         }
 
-        Intent serviceIntent = new Intent(getContext(), HeartbeatForegroundService.class);
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to start the device heartbeat service because plugin context is unavailable.");
+            return;
+        }
+
+        Intent serviceIntent = new Intent(context, HeartbeatForegroundService.class);
         serviceIntent.setAction(HeartbeatForegroundService.ACTION_START);
         putStringExtra(call, serviceIntent, HeartbeatForegroundService.EXTRA_CODE, "pairingCode");
         serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_DEVICE_ID, deviceId.trim());
@@ -392,16 +444,16 @@ public class NativeScreenCapturePlugin extends Plugin {
         serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_DATABASE_URL, databaseURL);
         putStringExtra(call, serviceIntent, HeartbeatForegroundService.EXTRA_ICE_SERVERS, "iceServers");
         try {
-            HeartbeatForegroundService.setRecoveryEnabled(getContext(), true);
+            HeartbeatForegroundService.setRecoveryEnabled(context, true);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(getContext(), serviceIntent);
+                ContextCompat.startForegroundService(context, serviceIntent);
             } else {
-                getContext().startService(serviceIntent);
+                context.startService(serviceIntent);
             }
-            HeartbeatWorkScheduler.ensureScheduled(getContext());
+            HeartbeatWorkScheduler.ensureScheduled(context);
             call.resolve();
         } catch (RuntimeException error) {
-            HeartbeatForegroundService.setRecoveryEnabled(getContext(), false);
+            HeartbeatForegroundService.setRecoveryEnabled(context, false);
             call.reject("Unable to start the device heartbeat service: " + error.getMessage(), error);
         }
     }
@@ -420,24 +472,55 @@ public class NativeScreenCapturePlugin extends Plugin {
 
     private void stopAllChildServices() {
         Context context = getContext();
-        HeartbeatForegroundService.setRecoveryEnabled(context, false);
-        HeartbeatWorkScheduler.cancel(context);
-        CameraForegroundService.clearSavedStreamConfigurations(context);
+        if (context == null) {
+            Log.w(TAG, "Unable to stop child services because the plugin context is unavailable.");
+            return;
+        }
+
+        try {
+            HeartbeatForegroundService.setRecoveryEnabled(context, false);
+            HeartbeatWorkScheduler.cancel(context);
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to disable heartbeat recovery.", error);
+        }
+        try {
+            CameraForegroundService.clearSavedStreamConfigurations(context);
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to clear saved camera stream configurations.", error);
+        }
         requestStopService(context, CameraForegroundService.class, CameraForegroundService.ACTION_STOP);
         requestStopService(context, AudioForegroundService.class, CameraForegroundService.ACTION_STOP);
-        context.stopService(new Intent(context, MediaProjectionForegroundService.class));
+        try {
+            context.stopService(new Intent(context, MediaProjectionForegroundService.class));
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to stop the media projection service.", error);
+        }
         requestStopService(context, HeartbeatForegroundService.class, HeartbeatForegroundService.ACTION_STOP);
-        Context storageContext = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-            ? context.createDeviceProtectedStorageContext()
-            : context;
-        storageContext.getSharedPreferences("hb", Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean("recoveryEnabled", false)
-            .remove("t")
-            .remove("rt")
-            .remove("uid")
-            .remove("iceServers")
-            .commit();
+
+        Context storageContext = null;
+        try {
+            storageContext = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                ? context.createDeviceProtectedStorageContext()
+                : context;
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to access device-protected heartbeat storage.", error);
+        }
+        if (storageContext == null) {
+            Log.w(TAG, "Unable to clear heartbeat recovery data because storage context is unavailable.");
+            return;
+        }
+        try {
+            storageContext.getSharedPreferences("hb", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("recoveryEnabled", false)
+                .remove("t")
+                .remove("rt")
+                .remove("uid")
+                .remove("iceServers")
+                .commit();
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to clear saved heartbeat recovery data.", error);
+        }
     }
 
     private void requestStopService(Context context, Class<?> serviceClass, String action) {
@@ -477,12 +560,17 @@ public class NativeScreenCapturePlugin extends Plugin {
             call.reject("The camera stream is not active for this device.");
             return;
         }
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to switch the camera because plugin context is unavailable.");
+            return;
+        }
         try {
             Map<String, Object> args = new HashMap<>();
             args.put("deviceId", normalizedDeviceId);
             args.put("cameraFacing", cameraFacing);
             args.put("commandId", call.getString("commandId"));
-            if (!NativeStreamBridge.switchCamera(getContext(), args)) {
+            if (!NativeStreamBridge.switchCamera(context, args)) {
                 call.reject("Unable to request a native camera switch.");
                 return;
             }
@@ -522,8 +610,18 @@ public class NativeScreenCapturePlugin extends Plugin {
             call.resolve(started);
             return;
         }
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to start screen capture because plugin context is unavailable.");
+            return;
+        }
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Unable to request screen capture consent because the activity is unavailable.");
+            return;
+        }
         MediaProjectionManager manager =
-            (MediaProjectionManager) getContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            (MediaProjectionManager) context.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (manager == null) {
             call.reject("Android screen capture is unavailable on this device.");
             return;
@@ -555,7 +653,14 @@ public class NativeScreenCapturePlugin extends Plugin {
             return;
         }
 
-        Intent serviceIntent = new Intent(getContext(), MediaProjectionForegroundService.class);
+        Context context = getContext();
+        if (context == null) {
+            projectionStartPending = false;
+            call.reject("Unable to start screen capture because plugin context is unavailable.");
+            return;
+        }
+
+        Intent serviceIntent = new Intent(context, MediaProjectionForegroundService.class);
         serviceIntent.setAction(MediaProjectionForegroundService.ACTION_START);
         serviceIntent.putExtra(MediaProjectionForegroundService.EXTRA_RESULT_CODE, result.getResultCode());
         serviceIntent.putExtra(MediaProjectionForegroundService.EXTRA_RESULT_DATA, result.getData());
@@ -569,9 +674,9 @@ public class NativeScreenCapturePlugin extends Plugin {
         putStringExtra(call, serviceIntent, CameraForegroundService.EXTRA_ICE_SERVERS, "iceServers");
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(getContext(), serviceIntent);
+                ContextCompat.startForegroundService(context, serviceIntent);
             } else {
-                getContext().startService(serviceIntent);
+                context.startService(serviceIntent);
             }
             JSObject started = new JSObject();
             started.put("started", true);
@@ -585,13 +690,18 @@ public class NativeScreenCapturePlugin extends Plugin {
 
     @PluginMethod
     public void stopCapture(PluginCall call) {
-        Intent serviceIntent = new Intent(getContext(), MediaProjectionForegroundService.class);
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to stop screen capture because plugin context is unavailable.");
+            return;
+        }
+        Intent serviceIntent = new Intent(context, MediaProjectionForegroundService.class);
         serviceIntent.setAction(MediaProjectionForegroundService.ACTION_STOP);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(getContext(), serviceIntent);
+                ContextCompat.startForegroundService(context, serviceIntent);
             } else {
-                getContext().startService(serviceIntent);
+                context.startService(serviceIntent);
             }
             call.resolve();
         } catch (RuntimeException error) {
@@ -618,9 +728,15 @@ public class NativeScreenCapturePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         projectionStartPending = false;
-        if (screenCaptureReceiver != null) {
-            getContext().unregisterReceiver(screenCaptureReceiver);
-            screenCaptureReceiver = null;
+        Context context = getContext();
+        if (screenCaptureReceiver != null && screenCaptureReceiverRegistered && context != null) {
+            try {
+                context.unregisterReceiver(screenCaptureReceiver);
+            } catch (IllegalArgumentException error) {
+                Log.w(TAG, "Screen capture receiver was already unregistered.", error);
+            }
         }
+        screenCaptureReceiver = null;
+        screenCaptureReceiverRegistered = false;
     }
 }
