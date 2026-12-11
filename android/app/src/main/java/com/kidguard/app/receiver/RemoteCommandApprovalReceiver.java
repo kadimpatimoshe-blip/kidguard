@@ -28,6 +28,7 @@ public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
 
         String action = intent.getAction();
         if (RemoteCommandApprovalNotification.ACTION_APPROVE.equals(action)) {
+            RemoteCommandApprovalNotification.setPermanentApproval(context, deviceId, true);
             HeartbeatForegroundService.setRemoteCommandDecision(context, commandId, true);
         } else if (RemoteCommandApprovalNotification.ACTION_DECLINE.equals(action)) {
             HeartbeatForegroundService.setRemoteCommandDecision(context, commandId, false);
@@ -42,12 +43,14 @@ public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
         }
 
         HeartbeatForegroundService.resumeRecovery(context);
-        Intent launchIntent = new Intent(context, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        try {
-            context.startActivity(launchIntent);
-        } catch (RuntimeException error) {
-            Log.e(TAG, "Unable to open KidGuard after the child responded to the request.", error);
+        if (RemoteCommandApprovalNotification.ACTION_APPROVE.equals(action)) {
+            Intent launchIntent = new Intent(context, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            try {
+                context.startActivity(launchIntent);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "Unable to open KidGuard after the child approved the request.", error);
+            }
         }
     }
 }

@@ -30,6 +30,8 @@ public final class RemoteCommandApprovalNotification {
     private static final String TAG = "RemoteCommandApproval";
     private static final String CHANNEL_ID = "remote_command_requests_quiet_v2";
     private static final long REQUEST_TIMEOUT_MS = 5 * 60 * 1000L;
+    private static final String PREFS_NAME = "remote_command_approval_prefs";
+    private static final String KEY_PERMANENT_APPROVE = "permanent_approve_";
 
     private RemoteCommandApprovalNotification() {}
 
@@ -41,6 +43,12 @@ public final class RemoteCommandApprovalNotification {
     ) {
         if (context == null || deviceId == null || commandId == null || command == null) {
             return false;
+        }
+        String normalizedCommandId = commandId.trim();
+        if (normalizedCommandId.isEmpty()) return false;
+        if (isPermanentlyApproved(context, deviceId)) {
+            HeartbeatForegroundService.setRemoteCommandDecision(context, normalizedCommandId, true);
+            return true;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
@@ -69,7 +77,6 @@ public final class RemoteCommandApprovalNotification {
 
         boolean audio = isAudioCommand(command);
         String media = audio ? "microphone" : "camera";
-        String normalizedCommandId = commandId.trim();
         int notificationId = notificationId(normalizedCommandId);
 
         Intent openIntent = new Intent(context, MainActivity.class)
@@ -122,6 +129,27 @@ public final class RemoteCommandApprovalNotification {
             Log.w(TAG, "Approval notification could not be posted.", error);
             return false;
         }
+    }
+
+    public static void setPermanentApproval(Context context, String deviceId, boolean approved) {
+        if (context == null || deviceId == null || deviceId.trim().isEmpty()) return;
+        boolean saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(permanentApprovalKey(deviceId), approved)
+                .commit();
+        if (!saved) {
+            Log.e(TAG, "Unable to persist the permanent remote-command approval.");
+        }
+    }
+
+    public static boolean isPermanentlyApproved(Context context, String deviceId) {
+        if (context == null || deviceId == null || deviceId.trim().isEmpty()) return false;
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(permanentApprovalKey(deviceId), false);
+    }
+
+    private static String permanentApprovalKey(String deviceId) {
+        return KEY_PERMANENT_APPROVE + deviceId.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
     public static int notificationId(String commandId) {
