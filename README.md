@@ -3,10 +3,11 @@
 KidGuard Kid Pro is a professional-grade parental control and child protection suite built with **Flutter / Dart** for native mobile companions (Android 14 API 34+) and a high-performance **React + TypeScript** web dashboard. It features real-time Firebase Realtime Database synchronization, peer-to-peer WebRTC streaming, continuous telemetry, and secure 4-digit bind code pairing.
 
 ### 🚀 Powerful Features (FlashGet Kids Parity):
-- **Continuous Background Protection**: Android 14 API 34 compliant foreground services.
+- **On-Demand Background Sync**: The heartbeat foreground service starts from a high-priority FCM command or while the child app is visible, then stops after five minutes without parent activity. It is not restarted on boot or Recents dismissal.
 - **Real-Time Screen Mirroring**: High-performance frame capture with low latency.
 - **WebRTC Camera & Audio**: Encrypted, peer-to-peer environmental monitoring.
 - **Capacitor Android Streaming**: Child-side camera/WebRTC and MediaProjection RTDB screen sync run under visible Android foreground notifications with a Stop action. On Android 14+, camera and microphone foreground services can only start while KidGuard is visible; background start requests are rejected. An active stream service is configured to survive Recents dismissal, but force-stop, permission revocation, OS restrictions, and device/OEM process termination can still stop a stream.
+- **Child-Approved Remote Camera / Audio**: A parent start request wakes the heartbeat and displays an Allow / Decline notification. Camera or microphone streaming starts only after the child taps Allow and KidGuard is visible.
 - **Account Security**: Firebase Email & Password authentication with persistent sessions and authenticated data sync.
 - **Offline Persistence**: Database persistence enabled for reliable tracking in poor connectivity.
 
@@ -107,3 +108,17 @@ npm run dev
 flutter pub get
 flutter run
 ```
+
+### Firebase push wake-up setup
+
+The Android FCM receiver requires the Android app configuration from Firebase Console. Register the Android application as `com.kidguard.app` and place its `google-services.json` at `android/app/google-services.json` (do not commit that file). The repository's web Firebase configuration is not an Android FCM configuration.
+
+Install and deploy the RTDB-triggered sender with an authenticated Firebase CLI session:
+
+```bash
+npm install --prefix functions
+npm run --prefix functions check
+firebase deploy --only functions:dispatchHeartbeatWake
+```
+
+The default Firebase project is `kidguard-3b499`; confirm the selected project before deployment. Cloud Functions deployment requires a billing-enabled Firebase project. The paired child account must be allowed by the existing RTDB security rules to write `/devices/{deviceId}/fcmToken`; the server function validates the command's `parentUid` against the paired device record before sending a push. FCM command writes are ignored if the request is stale or already acknowledged.

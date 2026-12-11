@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Video, Mic, Volume2, VolumeX, RefreshCw, Sun } from 'lucide-react';
 import { startParentWebRTCSession, WebRTCSignalingSession } from '../services/webrtc';
-import { database, isDeviceLive, registerChildSessionCleanup, sendCmd } from '../services/firebase';
+import { database, registerChildSessionCleanup, sendCmd } from '../services/firebase';
 import { ref, onValue } from 'firebase/database';
 
-const INITIAL_STREAM_TIMEOUT_MS = 10_000;
+const INITIAL_STREAM_TIMEOUT_MS = 5 * 60 * 1000;
 
 interface Props {
   device: any;
@@ -20,11 +20,8 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   const [lowLightBoost, setLowLightBoost] = useState<boolean>(false);
   const [isSwitchingLens, setIsSwitchingLens] = useState<boolean>(false);
   const [status, setStatus] = useState('Connecting to child stream...');
-  const [heartbeatLive, setHeartbeatLive] = useState(() => isDeviceLive(device));
   const [retryTick, setRetryTick] = useState<number>(0);
 
-  const heartbeatLiveRef = useRef(heartbeatLive);
-  heartbeatLiveRef.current = heartbeatLive;
   const peerSessionRef = useRef<WebRTCSignalingSession | null>(null);
   const facingRef = useRef<'front' | 'back'>('back');
   const isSwitchingLensRef = useRef<boolean>(false);
@@ -49,26 +46,6 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   const targetCode = String(device.deviceId || device.pairingCode || '')
     .trim()
     .toUpperCase();
-
-  useEffect(() => {
-    let latestRecord: unknown = device;
-    const refreshLiveness = () => setHeartbeatLive(isDeviceLive(latestRecord));
-    refreshLiveness();
-    const timer = window.setInterval(refreshLiveness, 5000);
-    if (!database || !targetCode) {
-      return () => window.clearInterval(timer);
-    }
-    const unsubscribe = onValue(ref(database, `devices/${targetCode}`), (snap) => {
-      latestRecord = snap.val();
-      refreshLiveness();
-    });
-    const unregisterCleanup = registerChildSessionCleanup(() => unsubscribe());
-    return () => {
-      window.clearInterval(timer);
-      unregisterCleanup();
-      unsubscribe();
-    };
-  }, [targetCode]);
 
   const syncVideoToLiveEdge = useCallback(() => {
     const el = videoRef.current;
@@ -145,6 +122,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   useEffect(() => {
     let isMounted = true;
     let streamUnsub: (() => void) | null = null;
+    let controlUnsub: (() => void) | null = null;
     let initialStreamTimer: number | null = null;
     let unregisterCleanup = () => {};
     const cleanupEffect = () => {
@@ -163,6 +141,8 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       }
       streamUnsub?.();
       streamUnsub = null;
+      controlUnsub?.();
+      controlUnsub = null;
       if (initialStreamTimer !== null) {
         window.clearTimeout(initialStreamTimer);
         initialStreamTimer = null;
@@ -174,11 +154,12 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     isStoppedByParentRef.current = false;
     streamStartedRef.current = false;
     let mediaReceived = false;
-    if (!heartbeatLive) {
-      setStatus('Child device offline or heartbeat stale. Retry when the child is online.');
-      return cleanupEffect;
-    }
-    setStatus(mode === 'audio' ? 'Connecting to child microphone...' : 'Connecting to child camera...');
+    let commandRequestId: string | null = null;
+    setStatus(
+      mode === 'audio'
+        ? 'Request sent. Waiting for the child to approve microphone access...'
+        : 'Request sent. Waiting for the child to approve camera access...'
+    );
 
     const scheduleReconnect = (reason: string) => {
       if (!isMounted || isStoppedByParentRef.current) return;
@@ -219,7 +200,12 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
 
     initialStreamTimer = window.setTimeout(() => {
       if (isMounted && !isStoppedByParentRef.current && !mediaReceived) {
-        scheduleReconnect('no stream received');
+        initialStreamTimer = null;
+        isStoppedByParentRef.current = true;
+        teardownSession();
+        setStatus(
+          'Stream timed out. Ask the child to open KidGuard and approve the request, then retry.'
+        );
       }
     }, INITIAL_STREAM_TIMEOUT_MS);
 
@@ -270,13 +256,44 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           );
         }
       });
+      const controlRef = ref(database, `devices/${targetCode}/control`);
+      controlUnsub = onValue(controlRef, (snap) => {
+        const command = snap.val();
+        if (
+          !isMounted ||
+          isStoppedByParentRef.current ||
+          !commandRequestId ||
+          command?.commandId !== commandRequestId ||
+          command?.ack !== true ||
+          command?.acknowledged !== true ||
+          command?.status !== 'failed'
+        ) {
+          return;
+        }
+        isStoppedByParentRef.current = true;
+        clearStallTimer();
+        clearLensGuardTimer();
+        if (initialStreamTimer !== null) {
+          window.clearTimeout(initialStreamTimer);
+          initialStreamTimer = null;
+        }
+        teardownSession();
+        setStatus(
+          typeof command.error === 'string' && command.error.trim()
+            ? command.error
+            : 'The child declined the media request.'
+        );
+      });
     }
 
     startParentWebRTCSession(device.deviceId || device.pairingCode || '', parentUid, device.childId, {
       pairingCode: device.pairingCode,
       mode,
       cameraFacing: facingRef.current,
-      isCancelled: () => !isMounted || isStoppedByParentRef.current || !heartbeatLiveRef.current,
+      isCancelled: () => !isMounted || isStoppedByParentRef.current,
+      onCommandId: (commandId) => {
+        commandRequestId = commandId;
+      },
       onStream: (stream) => {
         if (!isMounted || isStoppedByParentRef.current) {
           stream.getTracks?.().forEach((t) => {
@@ -408,7 +425,6 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     device.pairingCode,
     parentUid,
     device.childId,
-    heartbeatLive,
     mode,
     targetCode,
     retryTick,
@@ -505,7 +521,8 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   };
 
   const isTransientRecovery = /reconnecting|buffering|switching/i.test(status);
-  const isErrorOrStopped = !heartbeatLive || (!isTransientRecovery && /error|disconnect|stopped|low signal|offline|stale/i.test(status));
+  const isErrorOrStopped =
+    !isTransientRecovery && /error|disconnect|stopped|low signal|offline|stale|timed out/i.test(status);
   const isLiveActive = !isTransientRecovery && !isErrorOrStopped && /active/i.test(status);
 
   return (
@@ -555,10 +572,13 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
 
       {/* Control Bar */}
       <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-        {(!heartbeatLive || isErrorOrStopped) && (
+        {isErrorOrStopped && (
           <button
             type="button"
-            onClick={() => setRetryTick((tick) => tick + 1)}
+            onClick={() => {
+              reconnectAttemptsRef.current = 0;
+              setRetryTick((tick) => tick + 1);
+            }}
             className="flex items-center gap-2 px-4 py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 rounded-xl text-xs font-bold border border-amber-400/40"
           >
             <RefreshCw className="w-4 h-4" />
@@ -587,6 +607,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           onClick={() => {
             reconnectAttemptsRef.current = 0;
             setMode('audio');
+            setRetryTick((t) => t + 1);
           }}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-all ${
             mode === 'audio'

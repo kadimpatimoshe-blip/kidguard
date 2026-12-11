@@ -587,6 +587,7 @@ class ChildViewModel extends ChangeNotifier {
         }
 
         await _rtdbClient.updatePath('devices/$_deviceId/control', {
+          'ack': true,
           'acknowledged': true,
           'success': commandSuccess,
           'parentUid': _parentUid ?? control['parentUid']?.toString(),

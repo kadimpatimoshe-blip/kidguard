@@ -19,7 +19,9 @@ class ParentViewModel extends ChangeNotifier {
   String? _errorMessage;
   String? _statusMessage;
   Timer? _telemetryPollingTimer;
+  Timer? _parentViewingTimer;
   StreamSubscription<DatabaseEvent>? _childrenSubscription;
+  final Map<String, Set<String>> _parentViewingSessions = {};
 
   ParentViewModel({
     RtdbClientService? rtdbClient,
@@ -27,7 +29,10 @@ class ParentViewModel extends ChangeNotifier {
     this.parentUid = 'parent_default_uid',
   })  : _rtdbClient = rtdbClient ?? RtdbClientService(),
         _webRtcService = webRtcService ?? ParentWebRtcService(parentUid: parentUid) {
-    _webRtcService.onStreamStateChanged = () => notifyListeners();
+    _webRtcService.onStreamStateChanged = () {
+      _syncParentViewingSessions();
+      notifyListeners();
+    };
     _webRtcService.onStatusUpdate = (msg) {
       _statusMessage = msg;
       notifyListeners();
@@ -51,6 +56,82 @@ class ParentViewModel extends ChangeNotifier {
   void selectDevice(ChildDevice device) {
     _selectedDevice = device;
     notifyListeners();
+  }
+
+  void _startParentViewingSession(String deviceId, String mode) {
+    _parentViewingSessions.putIfAbsent(deviceId, () => <String>{}).add(mode);
+    _writeParentViewingState(deviceId, true);
+    _parentViewingTimer ??= Timer.periodic(const Duration(minutes: 1), (_) {
+      for (final activeDeviceId in _parentViewingSessions.keys.toList()) {
+        _writeParentViewingState(activeDeviceId, true);
+      }
+    });
+  }
+
+  void _stopParentViewingSession(String deviceId, String mode) {
+    final modes = _parentViewingSessions[deviceId];
+    if (modes == null) return;
+    modes.remove(mode);
+    if (modes.isNotEmpty) return;
+    _parentViewingSessions.remove(deviceId);
+    _writeParentViewingState(deviceId, false);
+    if (_parentViewingSessions.isEmpty) {
+      _parentViewingTimer?.cancel();
+      _parentViewingTimer = null;
+    }
+  }
+
+  void _syncParentViewingSessions() {
+    for (final entry in _parentViewingSessions.entries.toList()) {
+      final activeModes = entry.value.where((mode) {
+        switch (mode) {
+          case 'camera':
+            return _webRtcService.isCameraConnected || _webRtcService.isCameraConnecting;
+          case 'audio':
+            return _webRtcService.isAudioConnected || _webRtcService.isAudioConnecting;
+          case 'screen':
+            return _webRtcService.isScreenConnected || _webRtcService.isScreenConnecting;
+          default:
+            return false;
+        }
+      }).toSet();
+      for (final mode in entry.value.difference(activeModes).toList()) {
+        _stopParentViewingSession(entry.key, mode);
+      }
+    }
+  }
+
+  void _stopAllParentViewingSessions(String deviceId) {
+    if (_parentViewingSessions.remove(deviceId) == null) return;
+    _writeParentViewingState(deviceId, false);
+    if (_parentViewingSessions.isEmpty) {
+      _parentViewingTimer?.cancel();
+      _parentViewingTimer = null;
+    }
+  }
+
+  void _writeParentViewingState(String deviceId, bool active) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    unawaited(() async {
+      try {
+        final updated = await _rtdbClient.updatePath(
+          'devices/$deviceId/control',
+          {
+            'sessionActive': active,
+            'parentViewingAt': now,
+            'parentUid': parentUid,
+            'deviceId': deviceId,
+          },
+        );
+        if (!updated) {
+          _statusMessage = 'Unable to refresh the live-session lease for the child device.';
+          notifyListeners();
+        }
+      } catch (error) {
+        _errorMessage = 'Unable to refresh the live-session lease: $error';
+        notifyListeners();
+      }
+    }());
   }
 
   void clearError() {
@@ -358,6 +439,7 @@ class ParentViewModel extends ChangeNotifier {
         'parentUid': parentUid,
         'deviceId': deviceId,
         'requestedAt': now,
+        'ack': false,
         'acknowledged': false,
       },
     );
@@ -370,17 +452,15 @@ class ParentViewModel extends ChangeNotifier {
 
   /// Starts real WebRTC remote camera feed
   Future<bool> startCameraStream(String deviceId) async {
-    if (!await _isDeviceFreshlyOnline(deviceId)) {
-      _statusMessage = 'Child device offline or heartbeat stale. Retry after it reconnects.';
-      notifyListeners();
-      return false;
-    }
-    return await _webRtcService.startCameraStream(deviceId: deviceId);
+    final started = await _webRtcService.startCameraStream(deviceId: deviceId);
+    if (started) _startParentViewingSession(deviceId, 'camera');
+    return started;
   }
 
   /// Stops WebRTC remote camera feed
   Future<void> stopCameraStream(String deviceId) async {
     await _webRtcService.stopCameraStream(deviceId);
+    _stopParentViewingSession(deviceId, 'camera');
   }
 
   /// Switches camera lens (Front/Back)
@@ -395,22 +475,22 @@ class ParentViewModel extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    return await _webRtcService.startScreenMirror(deviceId: deviceId);
+    final started = await _webRtcService.startScreenMirror(deviceId: deviceId);
+    if (started) _startParentViewingSession(deviceId, 'screen');
+    return started;
   }
 
   /// Stops screen mirror
   Future<void> stopScreenMirror(String deviceId) async {
     await _webRtcService.stopScreenMirror(deviceId);
+    _stopParentViewingSession(deviceId, 'screen');
   }
 
   /// Starts real one-way remote audio
   Future<bool> startAudioStream(String deviceId) async {
-    if (!await _isDeviceFreshlyOnline(deviceId)) {
-      _statusMessage = 'Child device offline or heartbeat stale. Retry after it reconnects.';
-      notifyListeners();
-      return false;
-    }
-    return await _webRtcService.startAudioStream(deviceId: deviceId);
+    final started = await _webRtcService.startAudioStream(deviceId: deviceId);
+    if (started) _startParentViewingSession(deviceId, 'audio');
+    return started;
   }
 
   String _resolveDeviceId(String id) {
@@ -447,6 +527,7 @@ class ParentViewModel extends ChangeNotifier {
   /// Stops one-way audio
   Future<void> stopAudioStream(String deviceId) async {
     await _webRtcService.stopAudioStream(deviceId);
+    _stopParentViewingSession(deviceId, 'audio');
   }
 
   /// Plays alarm / loud siren on child phone
@@ -461,6 +542,7 @@ class ParentViewModel extends ChangeNotifier {
         'parentUid': parentUid,
         'deviceId': deviceId,
         'requestedAt': now,
+        'ack': false,
         'acknowledged': false,
       },
     );
@@ -474,6 +556,7 @@ class ParentViewModel extends ChangeNotifier {
       'command': command,
       'commandId': 'cmd_${now}_$command',
       'requestedAt': now,
+      'ack': false,
       'acknowledged': false,
       ...?extra,
       'parentUid': parentUid,
@@ -491,6 +574,7 @@ class ParentViewModel extends ChangeNotifier {
     await _webRtcService.stopCameraStream(deviceId);
     await _webRtcService.stopScreenMirror(device?.deviceId ?? pairingCode);
     await _webRtcService.stopAudioStream(deviceId);
+    _stopAllParentViewingSessions(deviceId);
 
     final updates = <String, Object?>{
       if (device != null) 'parents/$parentUid/children/${device.deviceId}': null,
@@ -514,6 +598,11 @@ class ParentViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _telemetryPollingTimer?.cancel();
+    _parentViewingTimer?.cancel();
+    for (final deviceId in _parentViewingSessions.keys.toList()) {
+      _writeParentViewingState(deviceId, false);
+    }
+    _parentViewingSessions.clear();
     _childrenSubscription?.cancel();
     _webRtcService.dispose();
     super.dispose();

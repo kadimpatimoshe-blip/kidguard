@@ -25,18 +25,15 @@ public class BootCompletedReceiver extends BroadcastReceiver {
                 Intent.ACTION_REBOOT.equals(action);
         if (bootAction) {
             if (lockedBoot) return;
-            if (HeartbeatForegroundService.isRecoveryEnabled(context) &&
-                    HeartbeatForegroundService.hasValidRecoverySession(context)) {
-                HeartbeatWorkScheduler.ensureScheduled(context);
-            }
+            HeartbeatWorkScheduler.cancel(context);
             return;
         }
-        startHeartbeatService(context, action);
     }
 
     public static boolean startHeartbeatService(Context context, String action) {
         if (context == null || action == null ||
-                !HeartbeatForegroundService.isRecoveryEnabled(context)) return false;
+                !HeartbeatForegroundService.isRecoveryEnabled(context) ||
+                HeartbeatForegroundService.isRecoveryPaused(context)) return false;
 
         String deviceId = HeartbeatForegroundService.getDeviceId(context);
         String uid = HeartbeatForegroundService.getUid(context);
@@ -84,7 +81,8 @@ public class BootCompletedReceiver extends BroadcastReceiver {
             return true;
         } catch (RuntimeException error) {
             Log.w(TAG, "Failed to start HeartbeatForegroundService on action=" + action +
-                    " (will retry on unlock/app launch).", error);
+                    "; waiting until the app is opened again.", error);
+            HeartbeatForegroundService.pauseRecovery(context);
             return false;
         }
     }

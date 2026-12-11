@@ -28,6 +28,18 @@ export const peerConfiguration: RTCConfiguration = {
   rtcpMuxPolicy: 'require',
 };
 
+const updateParentViewingLease = (deviceId: string, parentUid: string, active: boolean) => {
+  if (!database || !auth.currentUser) return;
+  void update(ref(database, `devices/${deviceId}/control`), {
+    sessionActive: active,
+    parentViewingAt: Date.now(),
+    parentUid,
+    deviceId,
+  }).catch((error: unknown) => {
+    console.error('[KidGuard] Failed to update the child live-session lease:', error);
+  });
+};
+
 export const fetchCombinedIceServers = async (): Promise<RTCIceServer[]> => {
   const now = Date.now();
   if (cachedIceServers && cachedIceServers.expiresAt > now) {
@@ -42,7 +54,7 @@ export const fetchCombinedIceServers = async (): Promise<RTCIceServer[]> => {
   }
 
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 2000);
+  const timer = window.setTimeout(() => controller.abort(), 4500);
   iceServersRequest = (async () => {
     try {
       const response = await fetch(
@@ -186,6 +198,7 @@ export interface ManagedWebRTCSession {
 export interface WebRTCSignalingSession extends ManagedWebRTCSession {
   reconnect: () => Promise<void>;
   switchCamera: (facing: 'front' | 'back') => Promise<void>;
+  commandId?: string;
   checkCodeValidity?: () => Promise<PairingCodeValidationResult>;
 }
 
@@ -480,6 +493,7 @@ export const startParentWebRTCSession = async (
   options: {
     mode?: 'camera' | 'audio'; cameraFacing?: 'front' | 'back'; pairingCode?: string;
     isCancelled?: () => boolean;
+    onCommandId?: (commandId: string) => void;
     onStream: (s: MediaStream) => void; onStatusChange?: (m: string) => void;
     onError?: (e: Error) => void; onConnectionStateChange?: (s: RTCPeerConnectionState) => void;
   }
@@ -492,6 +506,8 @@ export const startParentWebRTCSession = async (
   let facing = options.cameraFacing || 'back';
   let active: ManagedWebRTCSession | null = null;
   let stopTimer: any = null;
+  let parentViewingTimer: number | null = null;
+  let latestCommandId = '';
   let closed = false;
   let initGeneration = 0;
 
@@ -520,9 +536,22 @@ export const startParentWebRTCSession = async (
     }
     active = session;
     try {
+      latestCommandId = `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      options.onCommandId?.(latestCommandId);
       await sendCmd(code, mode === 'audio' ? 'startAudio' : 'startCamera', {
-        command: mode === 'audio' ? 'startAudio' : 'startStream', parentUid, childId, cameraFacing: facing,
+        command: mode === 'audio' ? 'startAudio' : 'startStream',
+        commandId: latestCommandId,
+        parentUid,
+        childId,
+        cameraFacing: facing,
       }, isSessionCancelled);
+      updateParentViewingLease(code, parentUid, true);
+      if (parentViewingTimer === null) {
+        parentViewingTimer = window.setInterval(
+          () => updateParentViewingLease(code, parentUid, true),
+          60_000
+        );
+      }
     } catch (err: any) {
       if (isSessionCancelled()) return;
       options.onError?.(err instanceof Error ? err : new Error(String(err)));
@@ -534,6 +563,7 @@ export const startParentWebRTCSession = async (
 
   return {
     get peerConnection() { return active?.peerConnection || null; },
+    get commandId() { return latestCommandId; },
     reconnect: init,
     switchCamera: async (next: 'front' | 'back') => {
       try {
@@ -552,6 +582,11 @@ export const startParentWebRTCSession = async (
       closed = true;
       initGeneration += 1;
       if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
+      if (parentViewingTimer !== null) {
+        window.clearInterval(parentViewingTimer);
+        parentViewingTimer = null;
+      }
+      updateParentViewingLease(code, parentUid, false);
       active?.cleanup(); active = null;
       stopTimer = setTimeout(() => {
         stopTimer = null;

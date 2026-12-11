@@ -25,6 +25,7 @@ import com.getcapacitor.annotation.PermissionCallback;
 import com.getcapacitor.PermissionState;
 import com.kidguard.app.service.CameraForegroundService;
 import com.kidguard.app.service.AudioForegroundService;
+import com.kidguard.app.service.HeartbeatFirebaseMessagingService;
 import com.kidguard.app.service.HeartbeatForegroundService;
 import com.kidguard.app.service.HeartbeatWorkScheduler;
 import com.kidguard.app.service.MediaProjectionForegroundService;
@@ -458,16 +459,19 @@ public class NativeScreenCapturePlugin extends Plugin {
         serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_DATABASE_URL, databaseURL);
         putStringExtra(call, serviceIntent, HeartbeatForegroundService.EXTRA_ICE_SERVERS, "iceServers");
         try {
+            HeartbeatForegroundService.resumeRecovery(context);
             HeartbeatForegroundService.setRecoveryEnabled(context, true);
+            HeartbeatFirebaseMessagingService.registerCurrentToken(context);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ContextCompat.startForegroundService(context, serviceIntent);
             } else {
                 context.startService(serviceIntent);
             }
-            HeartbeatWorkScheduler.ensureScheduled(context);
+            HeartbeatWorkScheduler.cancel(context);
             call.resolve();
         } catch (RuntimeException error) {
-            HeartbeatForegroundService.setRecoveryEnabled(context, false);
+            Log.w(TAG, "Heartbeat foreground service start failed; recovery is paused.", error);
+            HeartbeatForegroundService.pauseRecovery(context);
             call.reject("Unable to start the device heartbeat service: " + error.getMessage(), error);
         }
     }

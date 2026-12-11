@@ -59,6 +59,19 @@
             android:stopWithTask="false"
             android:foregroundServiceType="location" />
 
+        <service
+            android:name=".service.HeartbeatFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".receiver.RemoteCommandApprovalReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- 2. Accessibility Service for App Blocker & Web Filtering -->
         <service
             android:name=".service.KidGuardAccessibilityService"

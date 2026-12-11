@@ -26,7 +26,6 @@ import androidx.core.content.ContextCompat;
 
 import com.kidguard.app.MainActivity;
 import com.kidguard.app.R;
-import com.kidguard.app.receiver.BootCompletedReceiver;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -510,7 +509,21 @@ public class CameraForegroundService extends Service {
                       (hasAudioPermission && microphonePermissionGranted
                           ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                           : 0);
-            startForeground(notificationId(), notification, serviceType);
+            try {
+                startForeground(notificationId(), notification, serviceType);
+            } catch (SecurityException error) {
+                if (!"camera".equals(mode) ||
+                        (serviceType & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) == 0) {
+                    throw error;
+                }
+                Log.w(TAG, "Microphone foreground-service type was denied; retrying camera-only.", error);
+                hasAudioPermission = false;
+                startForeground(
+                        notificationId(),
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                );
+            }
         } else {
             startForeground(notificationId(), notification);
         }
@@ -1284,13 +1297,6 @@ public class CameraForegroundService extends Service {
             renewWakeLockIfNeeded();
             ACTIVE_STREAMS.put(mode, deviceId);
             ACTIVE_SERVICE_INSTANCES.put(mode, this);
-        }
-        if (HeartbeatForegroundService.isRecoveryEnabled(this) &&
-                HeartbeatForegroundService.hasValidRecoverySession(this)) {
-            if (!HeartbeatForegroundService.isRunning() && isAppVisible()) {
-                BootCompletedReceiver.startHeartbeatService(this, "task_removed");
-            }
-            HeartbeatWorkScheduler.ensureScheduled(this);
         }
         super.onTaskRemoved(rootIntent);
     }

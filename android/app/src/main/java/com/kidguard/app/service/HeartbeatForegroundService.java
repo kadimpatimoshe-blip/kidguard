@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
@@ -45,7 +46,12 @@ public class HeartbeatForegroundService extends Service {
     private static final String CHANNEL_ID = "hb";
     private static final int NOTIFICATION_ID = 1042;
     private static final String RECOVERY_ENABLED_KEY = "recoveryEnabled";
+    private static final String RECOVERY_PAUSED_KEY = "recoveryPaused";
+    private static final String FCM_TOKEN_KEY = "fcmToken";
+    private static final String REMOTE_COMMAND_DECISION_ID_KEY = "remoteCommandDecisionId";
+    private static final String REMOTE_COMMAND_DECISION_KEY = "remoteCommandDecision";
     private static final long INTERVAL_MS = 15_000L;
+    private static final long IDLE_TIMEOUT_MS = 3 * 60 * 1000L;
     private static final String DB_URL =
             "https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app";
 
@@ -54,8 +60,24 @@ public class HeartbeatForegroundService extends Service {
     private volatile boolean running;
     private volatile FirebaseRtdbRestClient database;
     private volatile String lastHandledCommandKey = "";
+    private volatile String lastObservedCommandKey = "";
+    private volatile long lastParentActivityElapsedRealtime;
     private final AtomicBoolean heartbeatPending = new AtomicBoolean();
     private static volatile boolean serviceRunning;
+
+    private final Runnable idleStop = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) return;
+            long idleFor = SystemClock.elapsedRealtime() - lastParentActivityElapsedRealtime;
+            if (idleFor < IDLE_TIMEOUT_MS) {
+                handler.postDelayed(this, IDLE_TIMEOUT_MS - idleFor);
+                return;
+            }
+            Log.i(TAG, "Stopping the on-demand heartbeat after three minutes without parent activity.");
+            stopHeartbeatWithoutClearingSession();
+        }
+    };
 
     private final Runnable heartbeatLoop = new Runnable() {
         @Override
@@ -90,10 +112,13 @@ public class HeartbeatForegroundService extends Service {
             stopServiceCleanly();
             return START_NOT_STICKY;
         }
-        startForegroundSafe(notification());
+        if (!startForegroundSafe(notification())) {
+            return START_NOT_STICKY;
+        }
         if (intent != null) {
             applyIntentExtras(intent);
         }
+        HeartbeatFirebaseMessagingService.registerCachedToken(this);
 
         if (!isValidDeviceId(getDeviceId(this)) || !isValidUid(getUid(this)) ||
                 getRefreshToken(this).isEmpty()) {
@@ -117,9 +142,10 @@ public class HeartbeatForegroundService extends Service {
         }
         running = true;
         serviceRunning = true;
+        noteParentActivity();
         handler.removeCallbacks(heartbeatLoop);
         handler.post(heartbeatLoop);
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private void applyIntentExtras(Intent intent) {
@@ -144,16 +170,54 @@ public class HeartbeatForegroundService extends Service {
         if (iceServers != null && !iceServers.trim().isEmpty()) saveIceServers(this, iceServers.trim());
     }
 
-    private void startForegroundSafe(Notification notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            );
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+    private boolean startForegroundSafe(Notification notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                );
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            return true;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to promote heartbeat service to foreground; pausing recovery.", error);
+            pauseRecovery(this);
+            stopAfterForegroundStartFailure();
+            return false;
         }
+    }
+
+    private void noteParentActivity() {
+        noteParentActivity(0L);
+    }
+
+    private void noteParentActivity(long activityAgeMs) {
+        long boundedAgeMs = Math.min(Math.max(0L, activityAgeMs), IDLE_TIMEOUT_MS);
+        lastParentActivityElapsedRealtime =
+                SystemClock.elapsedRealtime() - boundedAgeMs;
+        handler.removeCallbacks(idleStop);
+        handler.postDelayed(idleStop, IDLE_TIMEOUT_MS - boundedAgeMs);
+    }
+
+    private void stopHeartbeatWithoutClearingSession() {
+        running = false;
+        serviceRunning = false;
+        handler.removeCallbacks(heartbeatLoop);
+        handler.removeCallbacks(idleStop);
+        database = null;
+        stopForegroundAndSelf(0);
+    }
+
+    private void stopAfterForegroundStartFailure() {
+        running = false;
+        serviceRunning = false;
+        handler.removeCallbacks(heartbeatLoop);
+        handler.removeCallbacks(idleStop);
+        database = null;
+        stopForegroundAndSelf(0);
     }
 
     private void stopServiceCleanly() {
@@ -161,6 +225,7 @@ public class HeartbeatForegroundService extends Service {
         serviceRunning = false;
         lastHandledCommandKey = "";
         handler.removeCallbacks(heartbeatLoop);
+        handler.removeCallbacks(idleStop);
         database = null;
         boolean sessionCleared = preferences(this).edit()
                 .putBoolean(RECOVERY_ENABLED_KEY, false)
@@ -168,16 +233,26 @@ public class HeartbeatForegroundService extends Service {
                 .remove("rt")
                 .remove("uid")
                 .remove("iceServers")
+                .remove(REMOTE_COMMAND_DECISION_ID_KEY)
+                .remove(REMOTE_COMMAND_DECISION_KEY)
                 .commit();
         if (!sessionCleared) {
             Log.e(TAG, "Unable to durably clear heartbeat recovery credentials.");
         }
+        stopForegroundAndSelf(0);
+    }
+
+    private void stopForegroundAndSelf(int startId) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE);
         } else {
             stopForeground(true);
         }
-        stopSelf();
+        if (startId > 0) {
+            stopSelf(startId);
+        } else {
+            stopSelf();
+        }
     }
 
     private void sendHeartbeatAsync(String deviceId) {
@@ -226,18 +301,54 @@ public class HeartbeatForegroundService extends Service {
             throws IOException, JSONException {
         JSONObject control = client.get("devices/" + deviceId + "/control");
         if (control == null) return;
-        boolean acknowledged = control.optBoolean("ack", false);
+        long parentViewingAt = control.optLong(
+                "parentViewingAt",
+                control.optLong("parentViewing", 0L)
+        );
+        long now = System.currentTimeMillis();
+        if (control.optBoolean("sessionActive", false) &&
+                parentViewingAt > 0 && parentViewingAt <= now &&
+                now - parentViewingAt <= IDLE_TIMEOUT_MS) {
+            noteParentActivity(now - parentViewingAt);
+        }
+        boolean hasAckFields = control.has("ack") && control.has("acknowledged");
+        boolean acknowledged = hasAckFields
+                ? control.optBoolean("ack", false) && control.optBoolean("acknowledged", false)
+                : control.optBoolean("ack", false) ||
+                    control.optBoolean("acknowledged", false);
         if (acknowledged) return;
 
         String rawCmd = control.optString("cmd", control.optString("command", "")).trim();
         if (rawCmd.isEmpty()) return;
 
-        String cmdId = control.optString("id", "").trim();
+        String cmdId = control.optString(
+                "commandId",
+                control.optString("id", "")
+        ).trim();
         String fallbackTs = String.valueOf(control.optLong("ts", control.optLong("requestedAt", 0L)));
         String dedupKey = (!cmdId.isEmpty() ? cmdId : fallbackTs) + ":" + rawCmd.toUpperCase(Locale.US);
         if (dedupKey.equals(lastHandledCommandKey)) return;
+        if (!dedupKey.equals(lastObservedCommandKey)) {
+            lastObservedCommandKey = dedupKey;
+            noteParentActivity();
+        }
 
-        String dispatchError = dispatchControlCommand(deviceId, rawCmd.toUpperCase(Locale.US), control);
+        String normalizedCommand = rawCmd.toUpperCase(Locale.US);
+        String dispatchError;
+        if (isMediaStartCommand(normalizedCommand)) {
+            String decision = getRemoteCommandDecision(this, cmdId);
+            if ("declined".equals(decision)) {
+                dispatchError = "The child declined the camera or microphone request.";
+            } else if (!"approved".equals(decision) ||
+                    !CameraForegroundService.isAppVisible()) {
+                RemoteCommandApprovalNotification.show(this, deviceId, cmdId, rawCmd);
+                return;
+            } else {
+                dispatchError = dispatchControlCommand(deviceId, normalizedCommand, control);
+            }
+        } else {
+            dispatchError = dispatchControlCommand(deviceId, normalizedCommand, control);
+        }
 
         JSONObject ackPayload = new JSONObject()
                 .put("ack", true)
@@ -248,6 +359,24 @@ public class HeartbeatForegroundService extends Service {
                 .put("lastError", dispatchError == null ? JSONObject.NULL : dispatchError);
         client.patch("devices/" + deviceId + "/control", ackPayload);
         lastHandledCommandKey = dedupKey;
+        clearRemoteCommandDecision(this, cmdId);
+        noteParentActivity();
+    }
+
+    private static boolean isMediaStartCommand(String command) {
+        return "START_CAMERA".equals(command) ||
+                "START_STREAM".equals(command) ||
+                "STARTCAMERA".equals(command) ||
+                "STARTSTREAM".equals(command) ||
+                "CAMERA_ON".equals(command) ||
+                "OPEN_CAMERA".equals(command) ||
+                "START_AUDIO".equals(command) ||
+                "STARTAUDIO".equals(command) ||
+                "START_AUDIO_STREAM".equals(command) ||
+                "STARTAUDIOSTREAM".equals(command) ||
+                "START_MIC".equals(command) ||
+                "AUDIO_ON".equals(command) ||
+                "MIC_ON".equals(command);
     }
 
     private String dispatchControlCommand(String deviceId, String cmd, JSONObject control) {
@@ -539,6 +668,74 @@ public class HeartbeatForegroundService extends Service {
                 preferences(context).getBoolean(RECOVERY_ENABLED_KEY, true);
     }
 
+    public static boolean isRecoveryPaused(Context context) {
+        return context != null &&
+                preferences(context).getBoolean(RECOVERY_PAUSED_KEY, false);
+    }
+
+    public static void pauseRecovery(Context context) {
+        if (context == null) return;
+        if (!preferences(context).edit().putBoolean(RECOVERY_PAUSED_KEY, true).commit()) {
+            Log.e(TAG, "Unable to persist the heartbeat recovery pause.");
+        }
+    }
+
+    public static void resumeRecovery(Context context) {
+        if (context == null) return;
+        if (!preferences(context).edit().remove(RECOVERY_PAUSED_KEY).commit()) {
+            Log.e(TAG, "Unable to clear the heartbeat recovery pause.");
+        }
+    }
+
+    public static void saveFcmToken(Context context, String token) {
+        if (context == null || token == null || token.trim().isEmpty()) return;
+        preferences(context).edit().putString(FCM_TOKEN_KEY, token.trim()).apply();
+    }
+
+    public static String getFcmToken(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString(FCM_TOKEN_KEY, "");
+        return value != null ? value.trim() : "";
+    }
+
+    public static void setRemoteCommandDecision(
+            Context context,
+            String commandId,
+            boolean approved
+    ) {
+        if (context == null || commandId == null || commandId.trim().isEmpty()) return;
+        boolean saved = preferences(context).edit()
+                .putString(REMOTE_COMMAND_DECISION_ID_KEY, commandId.trim())
+                .putString(REMOTE_COMMAND_DECISION_KEY, approved ? "approved" : "declined")
+                .commit();
+        if (!saved) Log.e(TAG, "Unable to persist the child decision for a parent request.");
+    }
+
+    public static boolean hasRemoteCommandDecision(Context context) {
+        return context != null &&
+                preferences(context).contains(REMOTE_COMMAND_DECISION_ID_KEY);
+    }
+
+    private static String getRemoteCommandDecision(Context context, String commandId) {
+        if (context == null || commandId == null || commandId.trim().isEmpty()) return null;
+        SharedPreferences prefs = preferences(context);
+        if (!commandId.trim().equals(prefs.getString(REMOTE_COMMAND_DECISION_ID_KEY, ""))) {
+            return null;
+        }
+        return prefs.getString(REMOTE_COMMAND_DECISION_KEY, null);
+    }
+
+    private static void clearRemoteCommandDecision(Context context, String commandId) {
+        if (context == null || commandId == null || commandId.trim().isEmpty()) return;
+        SharedPreferences prefs = preferences(context);
+        if (commandId.trim().equals(prefs.getString(REMOTE_COMMAND_DECISION_ID_KEY, ""))) {
+            prefs.edit()
+                    .remove(REMOTE_COMMAND_DECISION_ID_KEY)
+                    .remove(REMOTE_COMMAND_DECISION_KEY)
+                    .apply();
+        }
+    }
+
     public static boolean hasValidRecoverySession(Context context) {
         return context != null &&
                 isValidDeviceId(getDeviceId(context)) &&
@@ -673,10 +870,6 @@ public class HeartbeatForegroundService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        if (isRecoveryEnabled(this) && hasValidRecoverySession(this)) {
-            Log.i(TAG, "Task removed; ensuring heartbeat recovery is scheduled.");
-            HeartbeatWorkScheduler.ensureScheduled(this);
-        }
         super.onTaskRemoved(rootIntent);
     }
 
@@ -688,16 +881,9 @@ public class HeartbeatForegroundService extends Service {
         running = false;
         serviceRunning = false;
         handler.removeCallbacks(heartbeatLoop);
+        handler.removeCallbacks(idleStop);
         database = null;
-        if (isRecoveryEnabled(this) && hasValidRecoverySession(this)) {
-            HeartbeatWorkScheduler.ensureScheduled(this);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-        } else {
-            stopForeground(true);
-        }
-        stopSelf(startId);
+        stopForegroundAndSelf(startId);
     }
 
     @Override
@@ -705,6 +891,7 @@ public class HeartbeatForegroundService extends Service {
         running = false;
         serviceRunning = false;
         handler.removeCallbacks(heartbeatLoop);
+        handler.removeCallbacks(idleStop);
         database = null;
         if (io != null) {
             io.shutdownNow();

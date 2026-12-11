@@ -660,10 +660,6 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
               Expanded(
                 child: OutlinedButton.icon(
                   onPressed: () async {
-                    if (!device.isOnline) {
-                      await widget.viewModel.refreshSelectedDevice();
-                      return;
-                    }
                     if (webRtc.isCameraConnected || webRtc.isCameraConnecting) {
                       await widget.viewModel.stopCameraStream(device.deviceId);
                       setState(() => _showCameraView = false);
@@ -776,7 +772,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                 children: [
                   const Expanded(
                     child: Text(
-                      'Child device offline or heartbeat stale. Live streams are disconnected.',
+                    'Heartbeat is idle. Camera and microphone requests can still wake this paired device; the child must approve them. Screen sharing requires the child app.',
                       style: TextStyle(color: Color(0xFF9A3412), fontSize: 11, fontWeight: FontWeight.w700),
                     ),
                   ),
@@ -1035,10 +1031,6 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
           Expanded(
             child: TextButton.icon(
               onPressed: () async {
-                if (!device.isOnline) {
-                  await widget.viewModel.refreshSelectedDevice();
-                  return;
-                }
                 if (webRtc.isAudioConnected || webRtc.isAudioConnecting) {
                   await widget.viewModel.stopAudioStream(device.deviceId);
                 } else {

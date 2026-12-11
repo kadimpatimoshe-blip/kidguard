@@ -205,6 +205,7 @@ class ParentWebRtcService {
           'parentUid': parentUid,
           'deviceId': cleanDeviceId,
           'requestedAt': now,
+          'ack': false,
           'acknowledged': false,
         },
       );
@@ -292,6 +293,7 @@ class ParentWebRtcService {
         'parentUid': parentUid,
         'deviceId': deviceId,
         'requestedAt': now,
+        'ack': false,
         'acknowledged': false,
       },
     );
@@ -328,6 +330,7 @@ class ParentWebRtcService {
             'parentUid': parentUid,
             'deviceId': deviceId,
             'requestedAt': now,
+            'ack': false,
             'acknowledged': false,
           },
         );
@@ -455,6 +458,7 @@ class ParentWebRtcService {
           'parentUid': parentUid,
           'deviceId': cleanDeviceId,
           'requestedAt': now,
+          'ack': false,
           'acknowledged': false,
         },
       );
@@ -552,6 +556,7 @@ class ParentWebRtcService {
             'parentUid': parentUid,
             'deviceId': deviceId,
             'requestedAt': now,
+            'ack': false,
             'acknowledged': false,
           },
         );
@@ -643,6 +648,7 @@ class ParentWebRtcService {
           'parentUid': parentUid,
           'deviceId': cleanDeviceId,
           'requestedAt': now,
+          'ack': false,
           'acknowledged': false,
         },
       );
@@ -732,6 +738,7 @@ class ParentWebRtcService {
             'parentUid': parentUid,
             'deviceId': deviceId,
             'requestedAt': now,
+            'ack': false,
             'acknowledged': false,
           },
         );
