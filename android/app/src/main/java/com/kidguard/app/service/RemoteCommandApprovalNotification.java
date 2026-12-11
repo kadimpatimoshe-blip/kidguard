@@ -28,7 +28,7 @@ public final class RemoteCommandApprovalNotification {
     public static final String EXTRA_DEVICE_ID = "remoteDeviceId";
 
     private static final String TAG = "RemoteCommandApproval";
-    private static final String CHANNEL_ID = "remote_command_requests_quiet_v1";
+    private static final String CHANNEL_ID = "remote_command_requests_quiet_v2";
     private static final long REQUEST_TIMEOUT_MS = 5 * 60 * 1000L;
 
     private RemoteCommandApprovalNotification() {}
@@ -56,18 +56,15 @@ public final class RemoteCommandApprovalNotification {
             return false;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(new NotificationChannel(
+            NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
                     "Parent access requests",
                     NotificationManager.IMPORTANCE_LOW
-            ));
-            NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
-            if (channel != null) {
-                channel.setSound(null, null);
-                channel.enableVibration(false);
-                channel.setShowBadge(false);
-                manager.createNotificationChannel(channel);
-            }
+            );
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            channel.setShowBadge(false);
+            manager.createNotificationChannel(channel);
         }
 
         boolean audio = isAudioCommand(command);

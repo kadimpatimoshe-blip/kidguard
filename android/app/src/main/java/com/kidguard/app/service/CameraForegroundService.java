@@ -96,6 +96,7 @@ public class CameraForegroundService extends Service {
 
     private static final String TAG = "KidGuardCameraService";
     private static final String CHANNEL_ID = "remote_command_requests_quiet";
+    private static final String FALLBACK_CHANNEL_ID = "kidguard_foreground_fallback";
     private static final int CAMERA_NOTIFICATION_ID = 4103;
     private static final int AUDIO_NOTIFICATION_ID = 4104;
     private static final int SCREEN_NOTIFICATION_ID = 4105;
@@ -120,12 +121,13 @@ public class CameraForegroundService extends Service {
     private String deviceId;
     private String mode;
     private String cameraFacing;
-    private boolean hasAudioPermission = true;
+    private boolean hasAudioPermission;
     private String uid;
     private String parentUid;
     private volatile String lastCommandId = "";
     private volatile boolean stopped = true;
     private volatile boolean starting;
+    private boolean foregroundStartFailed;
     private volatile boolean remoteDescriptionSet;
     private volatile String lastRemoteOfferSdp = "";
     private volatile String pendingRemoteOfferSdp = "";
@@ -308,19 +310,29 @@ public class CameraForegroundService extends Service {
     }
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        startForegroundSafe();
+    }
+
+    @Override
     public synchronized int onStartCommand(Intent intent, int flags, int startId) {
+        if (stopped || mode == null) {
+            mode = this instanceof AudioForegroundService ? "audio" : "camera";
+        }
         String action = intent == null ? ACTION_RESTORE : intent.getAction();
+        boolean restoring = ACTION_RESTORE.equals(action);
+        hasAudioPermission = restoring || intent == null ||
+                intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true);
+        if (!startForegroundSafe()) return START_NOT_STICKY;
+
         if (ACTION_STOP.equals(action)) {
             if (stopped) {
-                stopSelf(startId);
+                stopStreaming("stopped", true, true);
                 return START_NOT_STICKY;
             }
             stopStreaming("stopped", true, true);
             return START_NOT_STICKY;
-        }
-
-        if (stopped || mode == null) {
-            mode = this instanceof AudioForegroundService ? "audio" : "camera";
         }
 
         ensureSignalingExecutor();
@@ -341,7 +353,9 @@ public class CameraForegroundService extends Service {
                     stopped ||
                     (!starting && !(capturer instanceof CameraVideoCapturer))) {
                 sendCameraSwitchStatus("camera_switch_error", "Camera stream is not active.", commandId, null);
-                if (!starting && peerConnection == null) stopSelf(startId);
+                if (!starting && peerConnection == null) {
+                    stopStreaming("error", false, false);
+                }
                 return START_NOT_STICKY;
             }
             renewWakeLockIfNeeded();
@@ -349,9 +363,8 @@ public class CameraForegroundService extends Service {
             return isRestartableMode(mode) ? START_STICKY : START_NOT_STICKY;
         }
 
-        boolean restoring = ACTION_RESTORE.equals(action);
         if (!restoring && !ACTION_START.equals(action)) {
-            stopSelf(startId);
+            stopStreaming("error", false, false);
             return START_NOT_STICKY;
         }
 
@@ -383,7 +396,7 @@ public class CameraForegroundService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
             Log.w(TAG, "Rejecting background " + mode + " foreground-service start.");
             sendStatus("error", "Open KidGuard on the child device to start camera or microphone streaming.");
-            stopSelf(startId);
+            stopStreaming("error", false, false);
             return START_NOT_STICKY;
         }
 
@@ -394,11 +407,11 @@ public class CameraForegroundService extends Service {
                 Log.e(TAG, "Unable to restore the encrypted camera configuration.", error);
                 clearRestartConfiguration();
                 sendStatus("error", "The saved camera stream configuration could not be restored.");
-                stopSelf(startId);
+                stopStreaming("error", false, true);
                 return START_NOT_STICKY;
             }
             if (intent == null) {
-                stopSelf(startId);
+                stopStreaming("error", false, false);
                 return START_NOT_STICKY;
             }
         }
@@ -433,26 +446,20 @@ public class CameraForegroundService extends Service {
                 iceServers == null || iceServers.trim().isEmpty()) {
             sendStatus("error", "Missing authenticated stream configuration.");
             clearRestartConfiguration();
-            stopSelf(startId);
+            stopStreaming("error", false, true);
             return START_NOT_STICKY;
         }
 
         if (!isRestartableMode(mode) || ("audio".equals(mode) != (this instanceof AudioForegroundService))) {
             sendStatus("error", "Unsupported native stream mode.");
             clearRestartConfiguration();
-            stopSelf(startId);
+            stopStreaming("error", false, true);
             return START_NOT_STICKY;
         }
 
         if ("audio".equals(mode) && !hasAudioPermission) {
             sendStatus("error", "Microphone permission is required to start audio streaming.");
-            stopSelf(startId);
-            return START_NOT_STICKY;
-        }
-
-        if (!startForegroundSafe()) {
-            sendStatus("error", "Unable to start the foreground notification.");
-            stopSelf(startId);
+            stopStreaming("error", false, false);
             return START_NOT_STICKY;
         }
 
@@ -469,7 +476,7 @@ public class CameraForegroundService extends Service {
             } catch (Exception error) {
                 Log.e(TAG, "Unable to persist the encrypted camera configuration.", error);
                 sendStatus("error", "Unable to securely save the camera stream configuration.");
-                stopSelf(startId);
+                stopStreaming("error", false, false);
                 return START_NOT_STICKY;
             }
         } else if ("screen".equals(mode)) {
@@ -479,9 +486,8 @@ public class CameraForegroundService extends Service {
         try {
             database = new FirebaseRtdbRestClient(apiKey, databaseUrl, refreshToken, uid);
         } catch (IllegalArgumentException error) {
-            releaseWakeLock();
             sendStatus("error", error.getMessage());
-            stopSelf(startId);
+            stopStreaming("error", false, false);
             return START_NOT_STICKY;
         }
 
@@ -494,6 +500,9 @@ public class CameraForegroundService extends Service {
     }
 
     private void startForegroundForCurrentMode() {
+        if (mode == null) {
+            mode = this instanceof AudioForegroundService ? "audio" : "camera";
+        }
         createNotificationChannel();
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -532,13 +541,80 @@ public class CameraForegroundService extends Service {
     }
 
     private boolean startForegroundSafe() {
+        if (foregroundStartFailed) return false;
         try {
             startForegroundForCurrentMode();
             return true;
         } catch (Throwable error) {
             Log.e(TAG, "Unable to promote the stream service immediately.", error);
+            foregroundStartFailed = true;
+            try {
+                startFallbackForeground();
+            } catch (Throwable fallbackError) {
+                Log.e(TAG, "Unable to promote the fallback foreground notification.", fallbackError);
+            }
             releaseWakeLock();
+            stopSelf();
             return false;
+        }
+    }
+
+    private void startFallbackForeground() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    FALLBACK_CHANNEL_ID,
+                    "KidGuard service",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            channel.setShowBadge(false);
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager == null) {
+                throw new IllegalStateException("NotificationManager is unavailable.");
+            }
+            manager.createNotificationChannel(channel);
+        }
+
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, FALLBACK_CHANNEL_ID)
+                : new Notification.Builder(this);
+        Notification notification = builder
+                .setSmallIcon(R.drawable.ic_stat_kidguard)
+                .setContentTitle("KidGuard")
+                .setContentText("Service is stopping")
+                .setOngoing(true)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .build();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            boolean microphonePermissionGranted = ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            boolean cameraPermissionGranted = ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.CAMERA
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            int serviceType = 0;
+            if (this instanceof AudioForegroundService) {
+                if (microphonePermissionGranted) {
+                    serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                }
+            } else {
+                if (cameraPermissionGranted) {
+                    serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+                }
+                if (hasAudioPermission && microphonePermissionGranted) {
+                    serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                }
+            }
+            if (serviceType != 0) {
+                startForeground(notificationId(), notification, serviceType);
+            } else {
+                startForeground(notificationId(), notification);
+            }
+        } else {
+            startForeground(notificationId(), notification);
         }
     }
 
@@ -1169,7 +1245,29 @@ public class CameraForegroundService extends Service {
             boolean publishStopState,
             boolean shouldClearRestartConfig
     ) {
-        if (stopped) return;
+        if (stopped) {
+            if (shouldClearRestartConfig && isRestartableMode(mode)) {
+                clearRestartConfiguration();
+            }
+            CameraForegroundService activeService =
+                    mode == null ? null : ACTIVE_SERVICE_INSTANCES.get(mode);
+            if (mode != null && (activeService == null || activeService == this)) {
+                ACTIVE_SERVICE_INSTANCES.remove(mode, this);
+                if (deviceId != null) ACTIVE_STREAMS.remove(mode, deviceId);
+            }
+            if (database != null) {
+                database.clearCredentials();
+                database = null;
+            }
+            releaseWakeLock();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+            stopSelf();
+            return;
+        }
         stopped = true;
         starting = false;
         if (shouldClearRestartConfig && isRestartableMode(mode)) {

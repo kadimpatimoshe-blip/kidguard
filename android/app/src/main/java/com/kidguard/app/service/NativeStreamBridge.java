@@ -41,7 +41,7 @@ public final class NativeStreamBridge {
             Intent intent = new Intent(applicationContext, CameraForegroundService.class);
             intent.setAction(CameraForegroundService.ACTION_STOP);
             intent.putExtra(CameraForegroundService.EXTRA_MODE, "camera");
-            applicationContext.startService(intent);
+            ContextCompat.startForegroundService(applicationContext, intent);
             return true;
         } catch (Throwable error) {
             Log.e(TAG, "Unable to request camera service stop.", error);
@@ -90,7 +90,7 @@ public final class NativeStreamBridge {
             Intent intent = new Intent(applicationContext, AudioForegroundService.class);
             intent.setAction(CameraForegroundService.ACTION_STOP);
             intent.putExtra(CameraForegroundService.EXTRA_MODE, "audio");
-            applicationContext.startService(intent);
+            ContextCompat.startForegroundService(applicationContext, intent);
             return true;
         } catch (Throwable error) {
             Log.e(TAG, "Unable to stop audio service.", error);
