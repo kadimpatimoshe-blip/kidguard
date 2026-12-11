@@ -5,9 +5,24 @@ import {
 import { ref, get, onValue, update, DataSnapshot } from 'firebase/database';
 import { acquireAndConfigureMediaStream } from './mediaStreamPipeline';
 
-const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
-  { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+const STUN_SERVERS: RTCIceServer[] = [
+  {
+    urls: [
+      'stun:stun.cloudflare.com:3478',
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+    ],
+  },
 ];
+const EXPRESS_TURN_SERVER: RTCIceServer = {
+  urls: [
+    'turn:free.expressturn.com:3478',
+    'turn:free.expressturn.com:3478?transport=tcp',
+  ],
+  username: import.meta.env.VITE_EXPRESSTURN_USERNAME || '000000002112371149',
+  credential: import.meta.env.VITE_EXPRESSTURN_PASSWORD || 'O2NkCSkKyKfcMsaPIOtc8hSop6g=',
+};
+const FALLBACK_ICE_SERVERS: RTCIceServer[] = [...STUN_SERVERS, EXPRESS_TURN_SERVER];
 const ICE_SERVERS_CACHE_TTL_MS = 5 * 60 * 1000;
 let cachedIceServers: { expiresAt: number; servers: RTCIceServer[] } | null = null;
 let iceServersRequest: Promise<RTCIceServer[]> | null = null;
@@ -18,7 +33,7 @@ let turnFallbackWarningLogged = false;
 const warnTurnFallback = (reason: string) => {
   if (turnFallbackWarningLogged) return;
   turnFallbackWarningLogged = true;
-  console.warn(`[KidGuard ICE] ${reason} Using STUN-only fallback; TURN relay may be unavailable.`);
+  console.warn(`[KidGuard ICE] ${reason} Using configured fallback ICE servers; Metered TURN may be unavailable.`);
 };
 
 export const peerConfiguration: RTCConfiguration = {
@@ -55,31 +70,53 @@ export const fetchCombinedIceServers = async (): Promise<RTCIceServer[]> => {
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 4500);
-  iceServersRequest = (async () => {
+  iceServersRequest = (async (): Promise<RTCIceServer[]> => {
     try {
       const response = await fetch(
         `https://kidguard-webrtc.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`,
         { signal: controller.signal }
       );
-      if (response.ok) {
-        const fetched: unknown = await response.json();
-        if (Array.isArray(fetched) && fetched.length > 0) {
-          const servers = [...FALLBACK_ICE_SERVERS, ...(fetched as RTCIceServer[])];
-          cachedIceServers = { expiresAt: Date.now() + ICE_SERVERS_CACHE_TTL_MS, servers };
-          return servers;
-        }
+      if (!response.ok) {
+        warnTurnFallback('TURN credentials were not returned.');
+        return FALLBACK_ICE_SERVERS;
       }
+      const fetched: unknown = await response.json();
+      if (!Array.isArray(fetched)) {
+        warnTurnFallback('TURN credentials were not returned in the expected format.');
+        return FALLBACK_ICE_SERVERS;
+      }
+
+      const meteredTurnServers = fetched.flatMap((server): RTCIceServer[] => {
+        if (typeof server !== 'object' || server === null) return [];
+        const entry = server as Record<string, unknown>;
+        const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+        const turnUrls = urls.filter(
+          (url): url is string => typeof url === 'string' && /^turns?:/i.test(url)
+        );
+        if (turnUrls.length === 0) return [];
+
+        return [{
+          urls: turnUrls,
+          ...(typeof entry.username === 'string' ? { username: entry.username } : {}),
+          ...(typeof entry.credential === 'string' ? { credential: entry.credential } : {}),
+          ...(entry.credentialType === 'password' ? { credentialType: 'password' as const } : {}),
+        }];
+      });
+      const servers = [...FALLBACK_ICE_SERVERS, ...meteredTurnServers];
+      cachedIceServers = { expiresAt: Date.now() + ICE_SERVERS_CACHE_TTL_MS, servers };
+      if (meteredTurnServers.length === 0) {
+        warnTurnFallback('Metered returned no TURN credentials.');
+      }
+      return servers;
     } catch {
       warnTurnFallback('TURN credential request failed.');
+      return FALLBACK_ICE_SERVERS;
     } finally {
       window.clearTimeout(timer);
       iceServersRequest = null;
     }
-
-    warnTurnFallback('TURN credentials were not returned.');
-    return FALLBACK_ICE_SERVERS;
   })();
-  return iceServersRequest;
+  return FALLBACK_ICE_SERVERS;
 };
 
 export const getPeerConfiguration = async (): Promise<RTCConfiguration> => {
@@ -228,6 +265,10 @@ export const startWebRTC = async (
   let routeCheckTimer: number | null = null;
   let lastReportedRoute: string | null = null;
   let routeStatsErrorLogged = false;
+  let hasSentInitialOffer = false;
+  let restartRequested = false;
+  let restartOfferInProgress = false;
+  let lastRestartAttemptAt = 0;
 
   const cleanup = () => {
     if (isCleanedUp) return;
@@ -312,8 +353,45 @@ export const startWebRTC = async (
       }
     };
 
+    peer.onnegotiationneeded = () => {
+      if (
+        isChild ||
+        !hasSentInitialOffer ||
+        !restartRequested ||
+        restartOfferInProgress ||
+        isSessionInactive() ||
+        peer.signalingState !== 'stable'
+      ) return;
+
+      restartOfferInProgress = true;
+      void (async () => {
+        try {
+          const offer = await peer.createOffer({ iceRestart: true });
+          if (isSessionInactive() || peer.signalingState === 'closed') return;
+          await peer.setLocalDescription(offer);
+          if (isSessionInactive()) return;
+          await sendSDP(
+            cleanCode,
+            mode,
+            'offer',
+            peer.localDescription || offer,
+            isSessionInactive,
+            { parentUid: options.parentUid, deviceId: options.deviceId || cleanCode }
+          );
+        } catch (error) {
+          restartRequested = false;
+          const restartError = error instanceof Error ? error : new Error(String(error));
+          console.error('[KidGuard ICE] ICE restart negotiation failed:', restartError);
+          options.onError?.(restartError);
+        } finally {
+          restartOfferInProgress = false;
+        }
+      })();
+    };
+
     peer.oniceconnectionstatechange = () => {
       if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') {
+        restartRequested = false;
         clearDisconnectStatusTimer();
         if (routeCheckTimer !== null) window.clearTimeout(routeCheckTimer);
         routeCheckTimer = window.setTimeout(async () => {
@@ -357,6 +435,19 @@ export const startWebRTC = async (
       } else if (peer.iceConnectionState === 'failed') {
         clearDisconnectStatusTimer();
         options.onStatusChange?.('ICE connection failed');
+        const now = Date.now();
+        if (!isChild && !restartOfferInProgress && now - lastRestartAttemptAt >= 3000) {
+          lastRestartAttemptAt = now;
+          restartRequested = true;
+          try {
+            peer.restartIce();
+          } catch (error) {
+            restartRequested = false;
+            const restartError = error instanceof Error ? error : new Error(String(error));
+            console.error('[KidGuard ICE] Failed to restart ICE:', restartError);
+            options.onError?.(restartError);
+          }
+        }
       }
     };
 
@@ -376,6 +467,7 @@ export const startWebRTC = async (
     peer.onconnectionstatechange = () => {
       if (isSessionInactive()) return;
       if (peer.connectionState === 'connected') {
+        restartRequested = false;
         clearDisconnectStatusTimer();
         options.onConnectionStateChange?.(peer.connectionState);
         options.onStatusChange?.(`Live ${mode} connected`);
@@ -412,22 +504,29 @@ export const startWebRTC = async (
       }
       unsubs.push(
         watchSDP(cleanCode, mode, 'offer', async (offer) => {
-          if (isSessionInactive() || peer.signalingState === 'closed' || peer.currentRemoteDescription || settingRemote) return;
+          if (
+            isSessionInactive() ||
+            peer.signalingState !== 'stable' ||
+            peer.currentRemoteDescription?.sdp === offer.sdp ||
+            settingRemote
+          ) return;
           settingRemote = true;
           try {
             await peer.setRemoteDescription(new RTCSessionDescription(offer));
             if (isSessionInactive()) return;
-            const { stream } = await acquireAndConfigureMediaStream(peer, {
-              mode, cameraFacing: options.cameraFacing, existingStream: options.existingStream,
-              isCleanedUp: isSessionInactive, onStatusChange: options.onStatusChange,
-              onLocalStream: options.onLocalStream, onStream: options.onStream, onError: options.onError,
-            });
-            if (!stream || isSessionInactive()) {
-              if (!options.existingStream) stream?.getTracks().forEach((track) => track.stop());
-              cleanup();
-              return;
+            if (!localStream) {
+              const { stream } = await acquireAndConfigureMediaStream(peer, {
+                mode, cameraFacing: options.cameraFacing, existingStream: options.existingStream,
+                isCleanedUp: isSessionInactive, onStatusChange: options.onStatusChange,
+                onLocalStream: options.onLocalStream, onStream: options.onStream, onError: options.onError,
+              });
+              if (!stream || isSessionInactive()) {
+                if (!options.existingStream) stream?.getTracks().forEach((track) => track.stop());
+                cleanup();
+                return;
+              }
+              localStream = stream;
             }
-            localStream = stream;
             const answer = await peer.createAnswer();
             if (isSessionInactive()) return;
             await peer.setLocalDescription(answer);
@@ -453,7 +552,12 @@ export const startWebRTC = async (
 
       unsubs.push(
         watchSDP(cleanCode, mode, 'answer', async (answer) => {
-          if (isSessionInactive() || peer.signalingState === 'closed' || peer.currentRemoteDescription || settingRemote) return;
+          if (
+            isSessionInactive() ||
+            peer.signalingState !== 'have-local-offer' ||
+            peer.currentRemoteDescription?.sdp === answer.sdp ||
+            settingRemote
+          ) return;
           settingRemote = true;
           try {
             await peer.setRemoteDescription(new RTCSessionDescription(answer));
@@ -479,6 +583,7 @@ export const startWebRTC = async (
         return { peerConnection: null, cleanup };
       }
       await sendSDP(cleanCode, mode, 'offer', offer, isSessionInactive, metadata);
+      hasSentInitialOffer = true;
     }
   } catch (err: any) {
     cleanup();
