@@ -25,7 +25,13 @@ public class BootCompletedReceiver extends BroadcastReceiver {
                 Intent.ACTION_REBOOT.equals(action);
         if (bootAction) {
             if (lockedBoot) return;
-            HeartbeatWorkScheduler.cancel(context);
+            if (HeartbeatForegroundService.isRecoveryEnabled(context) &&
+                    !HeartbeatForegroundService.isRecoveryPaused(context) &&
+                    HeartbeatForegroundService.hasValidRecoverySession(context)) {
+                HeartbeatWorkScheduler.ensureScheduled(context);
+            } else {
+                HeartbeatWorkScheduler.cancel(context);
+            }
             return;
         }
     }

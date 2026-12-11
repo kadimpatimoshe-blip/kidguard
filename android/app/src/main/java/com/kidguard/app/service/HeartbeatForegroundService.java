@@ -43,7 +43,7 @@ public class HeartbeatForegroundService extends Service {
     public static final String EXTRA_ICE_SERVERS = "iceServers";
 
     private static final String TAG = "KidGuardHeartbeat";
-    private static final String CHANNEL_ID = "hb";
+    private static final String CHANNEL_ID = "hb_quiet_v1";
     private static final int NOTIFICATION_ID = 1042;
     private static final String RECOVERY_ENABLED_KEY = "recoveryEnabled";
     private static final String RECOVERY_PAUSED_KEY = "recoveryPaused";
@@ -853,6 +853,9 @@ public class HeartbeatForegroundService extends Service {
                     "KidGuard Sync",
                     NotificationManager.IMPORTANCE_LOW
             );
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            channel.setShowBadge(false);
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null) manager.createNotificationChannel(channel);
@@ -865,6 +868,9 @@ public class HeartbeatForegroundService extends Service {
                 .setContentTitle("KidGuard Active")
                 .setContentText("Online sync running")
                 .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
                 .build();
     }
 
