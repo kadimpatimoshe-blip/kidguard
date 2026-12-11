@@ -309,12 +309,6 @@ public class CameraForegroundService extends Service {
 
     @Override
     public synchronized int onStartCommand(Intent intent, int flags, int startId) {
-        if (stopped || mode == null) {
-            mode = this instanceof AudioForegroundService ? "audio" : "camera";
-        }
-
-        ensureSignalingExecutor();
-
         String action = intent == null ? ACTION_RESTORE : intent.getAction();
         if (ACTION_STOP.equals(action)) {
             if (stopped) {
@@ -324,6 +318,12 @@ public class CameraForegroundService extends Service {
             stopStreaming("stopped", true, true);
             return START_NOT_STICKY;
         }
+
+        if (stopped || mode == null) {
+            mode = this instanceof AudioForegroundService ? "audio" : "camera";
+        }
+
+        ensureSignalingExecutor();
 
         if (ACTION_SWITCH_CAMERA.equals(action)) {
             String requestedFacing = intent.getStringExtra(EXTRA_CAMERA_FACING);

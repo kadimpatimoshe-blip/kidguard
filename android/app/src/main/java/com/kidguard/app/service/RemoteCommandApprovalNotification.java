@@ -28,7 +28,7 @@ public final class RemoteCommandApprovalNotification {
     public static final String EXTRA_DEVICE_ID = "remoteDeviceId";
 
     private static final String TAG = "RemoteCommandApproval";
-    private static final String CHANNEL_ID = "remote_command_requests";
+    private static final String CHANNEL_ID = "remote_command_requests_quiet_v1";
     private static final long REQUEST_TIMEOUT_MS = 5 * 60 * 1000L;
 
     private RemoteCommandApprovalNotification() {}
@@ -59,8 +59,15 @@ public final class RemoteCommandApprovalNotification {
             manager.createNotificationChannel(new NotificationChannel(
                     CHANNEL_ID,
                     "Parent access requests",
-                    NotificationManager.IMPORTANCE_HIGH
+                    NotificationManager.IMPORTANCE_LOW
             ));
+            NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
+            if (channel != null) {
+                channel.setSound(null, null);
+                channel.enableVibration(false);
+                channel.setShowBadge(false);
+                manager.createNotificationChannel(channel);
+            }
         }
 
         boolean audio = isAudioCommand(command);
@@ -100,9 +107,12 @@ public final class RemoteCommandApprovalNotification {
                         "A parent requested access to this device's " + media +
                                 ". The stream will start only after you choose Allow."
                 ))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .setAutoCancel(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
                 .setTimeoutAfter(REQUEST_TIMEOUT_MS)
                 .setContentIntent(openPendingIntent)
                 .addAction(0, "Allow", approvePendingIntent)

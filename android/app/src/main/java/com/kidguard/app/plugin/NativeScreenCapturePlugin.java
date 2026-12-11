@@ -563,11 +563,7 @@ public class NativeScreenCapturePlugin extends Plugin {
     private void requestStopService(Context context, Class<?> serviceClass, String action) {
         Intent serviceIntent = new Intent(context, serviceClass).setAction(action);
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(context, serviceIntent);
-            } else {
-                context.startService(serviceIntent);
-            }
+            context.startService(serviceIntent);
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to deliver explicit stop to " + serviceClass.getSimpleName() + ".", error);
             context.stopService(new Intent(context, serviceClass));
@@ -735,11 +731,7 @@ public class NativeScreenCapturePlugin extends Plugin {
         Intent serviceIntent = new Intent(context, MediaProjectionForegroundService.class);
         serviceIntent.setAction(MediaProjectionForegroundService.ACTION_STOP);
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(context, serviceIntent);
-            } else {
-                context.startService(serviceIntent);
-            }
+            context.startService(serviceIntent);
             call.resolve();
         } catch (RuntimeException error) {
             call.reject("Unable to stop screen capture cleanly: " + error.getMessage(), error);
