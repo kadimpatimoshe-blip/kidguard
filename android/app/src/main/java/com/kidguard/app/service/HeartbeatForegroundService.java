@@ -12,7 +12,6 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.util.Base64;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
@@ -23,7 +22,6 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,6 +66,7 @@ public class HeartbeatForegroundService extends Service {
                 stopServiceCleanly();
                 return;
             }
+            CameraForegroundService.onHeartbeat(HeartbeatForegroundService.this, deviceId);
             sendHeartbeatAsync(deviceId);
             handler.postDelayed(this, INTERVAL_MS);
         }
@@ -97,7 +96,6 @@ public class HeartbeatForegroundService extends Service {
         }
 
         if (!isValidDeviceId(getDeviceId(this)) || !isValidUid(getUid(this)) ||
-                !isEmailPasswordToken(getToken(this), getUid(this)) ||
                 getRefreshToken(this).isEmpty()) {
             stopServiceCleanly();
             return START_NOT_STICKY;
@@ -411,6 +409,18 @@ public class HeartbeatForegroundService extends Service {
             String commandId
     ) {
         String code = deviceId.trim().toUpperCase(Locale.US);
+        boolean mediaStreamStart =
+                CameraForegroundService.ACTION_START.equals(action) &&
+                        ("camera".equals(mode) || "audio".equals(mode));
+        if (mediaStreamStart &&
+                CameraForegroundService.maintainActiveStream(mode, code, facing)) {
+            return null;
+        }
+        if (mediaStreamStart &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                !CameraForegroundService.isAppVisible()) {
+            return "Open KidGuard on the child device to start camera or microphone streaming.";
+        }
         if (CameraForegroundService.ACTION_START.equals(action)) {
             if ("audio".equals(mode) &&
                     checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
@@ -418,11 +428,9 @@ public class HeartbeatForegroundService extends Service {
                 return "Microphone permission is not granted on the child phone.";
             }
             if ("camera".equals(mode) &&
-                    (checkSelfPermission(android.Manifest.permission.CAMERA) !=
-                                    android.content.pm.PackageManager.PERMISSION_GRANTED ||
-                            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
-                                    android.content.pm.PackageManager.PERMISSION_GRANTED)) {
-                return "Camera and microphone permissions are not granted on the child phone.";
+                    checkSelfPermission(android.Manifest.permission.CAMERA) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return "Camera permission is not granted on the child phone.";
             }
             if ("location".equals(mode) &&
                     checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
@@ -535,7 +543,6 @@ public class HeartbeatForegroundService extends Service {
         return context != null &&
                 isValidDeviceId(getDeviceId(context)) &&
                 isValidUid(getUid(context)) &&
-                isEmailPasswordToken(getToken(context), getUid(context)) &&
                 !getRefreshToken(context).isEmpty();
     }
 
@@ -640,25 +647,6 @@ public class HeartbeatForegroundService extends Service {
 
     private static boolean isValidUid(String uid) {
         return uid != null && uid.matches("[A-Za-z0-9_-]{1,128}");
-    }
-
-    private static boolean isEmailPasswordToken(String token, String uid) {
-        try {
-            String[] parts = token.split("\\.");
-            if (parts.length != 3 || !isValidUid(uid)) return false;
-            byte[] payload = Base64.decode(
-                    parts[1],
-                    Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING
-            );
-            JSONObject claims = new JSONObject(new String(payload, StandardCharsets.UTF_8));
-            JSONObject firebase = claims.optJSONObject("firebase");
-            return uid.equals(claims.optString("sub")) &&
-                    !claims.optString("email").isEmpty() &&
-                    firebase != null &&
-                    "password".equals(firebase.optString("sign_in_provider"));
-        } catch (Exception error) {
-            return false;
-        }
     }
 
     private void createChannel() {

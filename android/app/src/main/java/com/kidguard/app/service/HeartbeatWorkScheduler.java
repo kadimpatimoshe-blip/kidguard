@@ -40,7 +40,7 @@ public final class HeartbeatWorkScheduler {
             ).setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                     .build();
-            workManager.enqueueUniqueWork(RECOVERY_WORK, ExistingWorkPolicy.REPLACE, recovery);
+            workManager.enqueueUniqueWork(RECOVERY_WORK, ExistingWorkPolicy.KEEP, recovery);
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to schedule child-service recovery work.", error);
         }

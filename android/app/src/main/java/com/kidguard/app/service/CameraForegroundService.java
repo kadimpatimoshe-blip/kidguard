@@ -1,5 +1,6 @@
 package com.kidguard.app.service;
 
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -25,6 +26,7 @@ import androidx.core.content.ContextCompat;
 
 import com.kidguard.app.MainActivity;
 import com.kidguard.app.R;
+import com.kidguard.app.receiver.BootCompletedReceiver;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -106,6 +108,8 @@ public class CameraForegroundService extends Service {
     private static final String RESTART_KEY_ALIAS = "native_camera_service_config";
     private static boolean peerConnectionFactoryInitialized;
     private static final ConcurrentHashMap<String, String> ACTIVE_STREAMS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, CameraForegroundService> ACTIVE_SERVICE_INSTANCES =
+            new ConcurrentHashMap<>();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Set<String> receivedCandidates = new HashSet<>();
@@ -140,14 +144,68 @@ public class CameraForegroundService extends Service {
     private Runnable signalingPoll;
 
     public static boolean isStreamingFor(String streamMode, String deviceId) {
-        return deviceId != null && deviceId.equals(ACTIVE_STREAMS.get(streamMode));
+        if (deviceId == null || !deviceId.equals(ACTIVE_STREAMS.get(streamMode))) return false;
+        CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
+        return service != null && service.isActiveFor(streamMode, deviceId);
+    }
+
+    public static boolean maintainActiveStream(String streamMode, String deviceId, String cameraFacing) {
+        CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
+        if (service == null || !service.isActiveFor(streamMode, deviceId)) return false;
+
+        service.renewWakeLockIfNeeded();
+        service.refreshStreamStatusFromHeartbeat();
+        service.runOnSignalingExecutor(() -> {
+            if (!service.isActiveFor(streamMode, deviceId)) return;
+            if ("camera".equals(streamMode) &&
+                    cameraFacing != null && !cameraFacing.trim().isEmpty() &&
+                    !cameraFacing.equals(service.cameraFacing)) {
+                service.switchCamera(cameraFacing, null, false);
+            }
+            service.pollSignaling();
+        });
+        return true;
+    }
+
+    public static void onHeartbeat(Context context, String deviceId) {
+        for (CameraForegroundService service : ACTIVE_SERVICE_INSTANCES.values()) {
+            if (service == null || !service.isActiveFor(service.mode, service.deviceId)) continue;
+            service.renewWakeLockIfNeeded();
+            service.refreshStreamStatusFromHeartbeat();
+        }
+        if (context == null || deviceId == null) return;
+        if (!isStreamingFor("camera", deviceId)) {
+            restartSavedStream(context, "camera");
+        }
+        if (!isStreamingFor("audio", deviceId)) {
+            restartSavedStream(context, "audio");
+        }
+    }
+
+    private boolean isActiveFor(String streamMode, String activeDeviceId) {
+        return !stopped && streamMode != null && streamMode.equals(mode) &&
+                activeDeviceId != null && activeDeviceId.equals(deviceId) &&
+                (starting || peerConnection != null);
+    }
+
+    public static boolean isAppVisible() {
+        ActivityManager.RunningAppProcessInfo processInfo =
+                new ActivityManager.RunningAppProcessInfo();
+        ActivityManager.getMyMemoryState(processInfo);
+        return processInfo.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
     }
 
     public static boolean restartSavedStream(Context context, String streamMode) {
         if (context == null || (!"camera".equals(streamMode) && !"audio".equals(streamMode))) {
             return true;
         }
+        CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
+        if (service != null && service.isActiveFor(streamMode, service.deviceId)) return true;
         if (!HeartbeatForegroundService.isRecoveryEnabled(context)) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
+            Log.i(TAG, "Deferring " + streamMode + " recovery until the app is visible.");
             return true;
         }
         String key = restartConfigKey(streamMode);
@@ -253,28 +311,17 @@ public class CameraForegroundService extends Service {
     public synchronized int onStartCommand(Intent intent, int flags, int startId) {
         ensureSignalingExecutor();
 
-        if (intent == null || ACTION_RESTORE.equals(intent.getAction())) {
-            try {
-                intent = restoreCameraConfiguration();
-            } catch (Exception error) {
-                Log.e(TAG, "Unable to restore the encrypted camera configuration.", error);
-                clearRestartConfiguration();
-                sendStatus("error", "The saved camera stream configuration could not be restored.");
+        String action = intent == null ? ACTION_RESTORE : intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            if (stopped) {
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
-            if (intent == null) {
-                stopSelf(startId);
-                return START_NOT_STICKY;
-            }
-        }
-
-        if (ACTION_STOP.equals(intent.getAction())) {
             stopStreaming("stopped", true, true);
             return START_NOT_STICKY;
         }
 
-        if (ACTION_SWITCH_CAMERA.equals(intent.getAction())) {
+        if (ACTION_SWITCH_CAMERA.equals(action)) {
             String requestedFacing = intent.getStringExtra(EXTRA_CAMERA_FACING);
             String requestedDeviceId = intent.getStringExtra(EXTRA_DEVICE_ID);
             if (requestedDeviceId != null) {
@@ -298,12 +345,14 @@ public class CameraForegroundService extends Service {
             return isRestartableMode(mode) ? START_STICKY : START_NOT_STICKY;
         }
 
-        if (!ACTION_START.equals(intent.getAction())) {
+        boolean restoring = ACTION_RESTORE.equals(action);
+        if (!restoring && !ACTION_START.equals(action)) {
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
 
         if (!stopped && (starting || peerConnection != null)) {
-            String requestedFacing = intent.getStringExtra(EXTRA_CAMERA_FACING);
+            String requestedFacing = intent == null ? null : intent.getStringExtra(EXTRA_CAMERA_FACING);
             if ("camera".equals(mode) && requestedFacing != null && !requestedFacing.equals(cameraFacing)) {
                 runOnSignalingExecutor(() -> switchCamera(requestedFacing, null, false));
             }
@@ -315,12 +364,41 @@ public class CameraForegroundService extends Service {
             return isRestartableMode(mode) ? START_STICKY : START_NOT_STICKY;
         }
 
-        stopped = false;
-        remoteDescriptionSet = false;
-        lastRemoteOfferSdp = "";
-        pendingRemoteOfferSdp = "";
-        receivedCandidates.clear();
-        lastCommandId = "";
+        String expectedMode = this instanceof AudioForegroundService ? "audio" : "camera";
+        mode = restoring
+                ? expectedMode
+                : intent.getStringExtra(EXTRA_MODE) == null
+                    ? expectedMode
+                    : intent.getStringExtra(EXTRA_MODE);
+        boolean audioPermissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED;
+        hasAudioPermission = audioPermissionGranted &&
+                (restoring || intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
+            Log.w(TAG, "Rejecting background " + mode + " foreground-service start.");
+            sendStatus("error", "Open KidGuard on the child device to start camera or microphone streaming.");
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+
+        if (restoring) {
+            try {
+                intent = restoreCameraConfiguration();
+            } catch (Exception error) {
+                Log.e(TAG, "Unable to restore the encrypted camera configuration.", error);
+                clearRestartConfiguration();
+                sendStatus("error", "The saved camera stream configuration could not be restored.");
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+            if (intent == null) {
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+        }
+
         String requestedDeviceId = intent.getStringExtra(EXTRA_DEVICE_ID);
         deviceId = requestedDeviceId == null
                 ? null
@@ -328,11 +406,14 @@ public class CameraForegroundService extends Service {
         uid = intent.getStringExtra(EXTRA_UID);
         parentUid = intent.getStringExtra(EXTRA_PARENT_UID);
         if (parentUid == null) parentUid = "";
-        mode = intent.getStringExtra(EXTRA_MODE);
+        mode = intent.getStringExtra(EXTRA_MODE) == null
+                ? expectedMode
+                : intent.getStringExtra(EXTRA_MODE);
         cameraFacing = intent.getStringExtra(EXTRA_CAMERA_FACING);
-        boolean audioPermissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
-                        android.content.pm.PackageManager.PERMISSION_GRANTED;
+        audioPermissionGranted = ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
         hasAudioPermission = intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true) &&
                 audioPermissionGranted;
         String refreshToken = intent.getStringExtra(EXTRA_REFRESH_TOKEN);
@@ -352,6 +433,36 @@ public class CameraForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
+        if (!isRestartableMode(mode) || ("audio".equals(mode) != (this instanceof AudioForegroundService))) {
+            sendStatus("error", "Unsupported native stream mode.");
+            clearRestartConfiguration();
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+
+        if ("audio".equals(mode) && !hasAudioPermission) {
+            sendStatus("error", "Microphone permission is required to start audio streaming.");
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+
+        try {
+            startForegroundForCurrentMode();
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to promote the stream service immediately.", error);
+            releaseWakeLock();
+            sendStatus("error", "Unable to start the foreground notification.");
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+
+        stopped = false;
+        remoteDescriptionSet = false;
+        lastRemoteOfferSdp = "";
+        pendingRemoteOfferSdp = "";
+        receivedCandidates.clear();
+        lastCommandId = "";
+
         if ("camera".equals(mode) || "audio".equals(mode)) {
             try {
                 persistRestartConfiguration(intent);
@@ -365,46 +476,6 @@ public class CameraForegroundService extends Service {
             clearRestartConfiguration();
         }
 
-        if (!isRestartableMode(mode) || ("audio".equals(mode) != (this instanceof AudioForegroundService))) {
-            sendStatus("error", "Unsupported native stream mode.");
-            clearRestartConfiguration();
-            stopSelf(startId);
-            return START_NOT_STICKY;
-        }
-
-        if ("screen".equals(mode) && getResultData(intent) == null) {
-            sendStatus("error", "Screen capture consent data is unavailable.");
-            stopSelf(startId);
-            return START_NOT_STICKY;
-        }
-
-        // 3. Foreground Notification (startForeground + ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA | FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        try {
-            createNotificationChannel();
-            Notification notification = buildNotification();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                int serviceType = "screen".equals(mode)
-                        ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                        : "audio".equals(mode)
-                            ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                            : ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA |
-                              (hasAudioPermission
-                                  ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                                  : 0);
-                startForeground(notificationId(), notification, serviceType);
-            } else {
-                startForeground(notificationId(), notification);
-            }
-            acquireWakeLock();
-        } catch (RuntimeException error) {
-            Log.e(TAG, "Unable to start the visible streaming service.", error);
-            releaseWakeLock();
-            sendStatus("error", "Unable to start the foreground notification.");
-            clearRestartConfiguration();
-            stopSelf(startId);
-            return START_NOT_STICKY;
-        }
-
         try {
             database = new FirebaseRtdbRestClient(apiKey, databaseUrl, refreshToken, uid);
         } catch (IllegalArgumentException error) {
@@ -414,11 +485,36 @@ public class CameraForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
-        ACTIVE_STREAMS.put(mode, deviceId);
         starting = true;
+        ACTIVE_STREAMS.put(mode, deviceId);
+        ACTIVE_SERVICE_INSTANCES.put(mode, this);
         Intent startIntent = intent;
         runOnSignalingExecutor(() -> startStreaming(startIntent));
         return isRestartableMode(mode) ? START_STICKY : START_NOT_STICKY;
+    }
+
+    private void startForegroundForCurrentMode() {
+        createNotificationChannel();
+        Notification notification = buildNotification();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            boolean microphonePermissionGranted = ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (this instanceof AudioForegroundService && !microphonePermissionGranted) {
+                throw new SecurityException("Microphone permission is required for the audio foreground service.");
+            }
+            int serviceType = this instanceof AudioForegroundService
+                    ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    : ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA |
+                      (hasAudioPermission && microphonePermissionGranted
+                          ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                          : 0);
+            startForeground(notificationId(), notification, serviceType);
+        } else {
+            startForeground(notificationId(), notification);
+        }
+        acquireWakeLock();
     }
 
     private static boolean isRestartableMode(String streamMode) {
@@ -614,7 +710,14 @@ public class CameraForegroundService extends Service {
                 videoTrack = factory.createVideoTrack("kidguard-video", videoSource);
                 peerConnection.addTrack(videoTrack, Collections.singletonList("kidguard-stream"));
             }
-            if (!"screen".equals(mode) && hasAudioPermission) {
+            boolean microphonePermissionGranted = ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if ("audio".equals(mode) && !microphonePermissionGranted) {
+                throw new IllegalStateException("Microphone permission is required for audio streaming.");
+            }
+            if (!"screen".equals(mode) && hasAudioPermission && microphonePermissionGranted) {
                 audioSource = factory.createAudioSource(new MediaConstraints());
                 audioTrack = factory.createAudioTrack("kidguard-audio", audioSource);
                 peerConnection.addTrack(audioTrack, Collections.singletonList("kidguard-stream"));
@@ -793,16 +896,7 @@ public class CameraForegroundService extends Service {
                 }
             }
 
-            long now = System.currentTimeMillis();
-            if (now - lastStreamStatusUpdateAt >= 15_000L) {
-                JSONObject status = new JSONObject();
-                status.put("status", "active");
-                status.put("updatedAt", now);
-                status.put("parentUid", parentUid);
-                status.put("deviceId", deviceId);
-                database.patch(streamPath(), status);
-                lastStreamStatusUpdateAt = now;
-            }
+            updateStreamStatusIfNeeded();
 
             JSONObject command = database.get("devices/" + deviceId + "/control");
             if (command != null) {
@@ -839,6 +933,7 @@ public class CameraForegroundService extends Service {
                         stopStreaming("stopped", true, true);
                         return;
                     }
+
                     if ("switchCamera".equalsIgnoreCase(name)) {
                         switchCamera(command.optString("cameraFacing", cameraFacing), commandId, true);
                     }
@@ -849,6 +944,29 @@ public class CameraForegroundService extends Service {
             sendStatus("signaling_error", "RTDB signaling temporarily failed.");
         }
         if (!stopped) scheduleSignalingPoll();
+    }
+
+    private void refreshStreamStatusFromHeartbeat() {
+        runOnSignalingExecutor(() -> {
+            try {
+                updateStreamStatusIfNeeded();
+            } catch (Exception error) {
+                Log.e(TAG, "Unable to refresh the active stream status from heartbeat.", error);
+            }
+        });
+    }
+
+    private void updateStreamStatusIfNeeded() throws Exception {
+        if (stopped || database == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastStreamStatusUpdateAt < 15_000L) return;
+        JSONObject status = new JSONObject();
+        status.put("status", "active");
+        status.put("updatedAt", now);
+        status.put("parentUid", parentUid);
+        status.put("deviceId", deviceId);
+        database.patch(streamPath(), status);
+        lastStreamStatusUpdateAt = now;
     }
 
     private void answerRemoteOffer(String sdp, String type) {
@@ -1033,6 +1151,7 @@ public class CameraForegroundService extends Service {
         }
         if (mode != null && deviceId != null) {
             ACTIVE_STREAMS.remove(mode, deviceId);
+            ACTIVE_SERVICE_INSTANCES.remove(mode, this);
         }
         if (signalingPoll != null) {
             mainHandler.removeCallbacks(signalingPoll);
@@ -1161,13 +1280,17 @@ public class CameraForegroundService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         sendStatus("task_removed", null);
-        String activeMode = mode;
-        String activeDeviceId = deviceId;
-        if (activeMode != null && activeDeviceId != null) {
-            ACTIVE_STREAMS.remove(activeMode, activeDeviceId);
+        if (!stopped && isRestartableMode(mode) && deviceId != null) {
+            renewWakeLockIfNeeded();
+            ACTIVE_STREAMS.put(mode, deviceId);
+            ACTIVE_SERVICE_INSTANCES.put(mode, this);
         }
-        if (isRestartableMode(activeMode)) {
-            restartSavedStream(this, activeMode);
+        if (HeartbeatForegroundService.isRecoveryEnabled(this) &&
+                HeartbeatForegroundService.hasValidRecoverySession(this)) {
+            if (!HeartbeatForegroundService.isRunning() && isAppVisible()) {
+                BootCompletedReceiver.startHeartbeatService(this, "task_removed");
+            }
+            HeartbeatWorkScheduler.ensureScheduled(this);
         }
         super.onTaskRemoved(rootIntent);
     }

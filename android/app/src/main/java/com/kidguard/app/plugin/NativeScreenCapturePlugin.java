@@ -311,6 +311,20 @@ public class NativeScreenCapturePlugin extends Plugin {
             call.reject("Unable to start the native " + mode + " stream because plugin context is unavailable.");
             return;
         }
+        String deviceId = call.getString("deviceId").trim().toUpperCase(Locale.ROOT);
+        if (CameraForegroundService.maintainActiveStream(
+                mode,
+                deviceId,
+                call.getString("cameraFacing")
+        )) {
+            call.resolve();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                !CameraForegroundService.isAppVisible()) {
+            call.reject("Open KidGuard on the child device before starting camera or microphone streaming.");
+            return;
+        }
         if ("camera".equals(mode) &&
                 !isPermissionGranted(context, Manifest.permission.CAMERA)) {
             call.reject("Camera permission is required to start camera streaming.");

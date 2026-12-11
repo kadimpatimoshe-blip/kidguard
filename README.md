@@ -6,7 +6,7 @@ KidGuard Kid Pro is a professional-grade parental control and child protection s
 - **Continuous Background Protection**: Android 14 API 34 compliant foreground services.
 - **Real-Time Screen Mirroring**: High-performance frame capture with low latency.
 - **WebRTC Camera & Audio**: Encrypted, peer-to-peer environmental monitoring.
-- **Capacitor Android Streaming**: Child-side camera/WebRTC and MediaProjection RTDB screen sync run under visible Android foreground notifications with a Stop action. Screen capture requires Android's per-session consent; force-stop, permission revocation, and device/OEM process termination can still stop a stream.
+- **Capacitor Android Streaming**: Child-side camera/WebRTC and MediaProjection RTDB screen sync run under visible Android foreground notifications with a Stop action. On Android 14+, camera and microphone foreground services can only start while KidGuard is visible; background start requests are rejected. An active stream service is configured to survive Recents dismissal, but force-stop, permission revocation, OS restrictions, and device/OEM process termination can still stop a stream.
 - **Account Security**: Firebase Email & Password authentication with persistent sessions and authenticated data sync.
 - **Offline Persistence**: Database persistence enabled for reliable tracking in poor connectivity.
 

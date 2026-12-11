@@ -17,15 +17,21 @@ public class BootCompletedReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null || intent.getAction() == null) return;
-        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction()) ||
-                "android.intent.action.QUICKBOOT_POWERON".equals(intent.getAction()) ||
-                Intent.ACTION_REBOOT.equals(intent.getAction())) {
+        String action = intent.getAction();
+        boolean lockedBoot = Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action);
+        boolean bootAction = lockedBoot ||
+                Intent.ACTION_BOOT_COMPLETED.equals(action) ||
+                "android.intent.action.QUICKBOOT_POWERON".equals(action) ||
+                Intent.ACTION_REBOOT.equals(action);
+        if (bootAction) {
+            if (lockedBoot) return;
             if (HeartbeatForegroundService.isRecoveryEnabled(context) &&
                     HeartbeatForegroundService.hasValidRecoverySession(context)) {
                 HeartbeatWorkScheduler.ensureScheduled(context);
             }
+            return;
         }
-        startHeartbeatService(context, intent.getAction());
+        startHeartbeatService(context, action);
     }
 
     public static boolean startHeartbeatService(Context context, String action) {
@@ -36,7 +42,6 @@ public class BootCompletedReceiver extends BroadcastReceiver {
         String uid = HeartbeatForegroundService.getUid(context);
         if (!deviceId.matches("[A-Z0-9_-]{4,128}") ||
                 !uid.matches("[A-Za-z0-9_-]{1,128}") ||
-                HeartbeatForegroundService.getToken(context).isEmpty() ||
                 HeartbeatForegroundService.getRefreshToken(context).isEmpty()) {
             Log.w(TAG, "Skipping service start on action=" + action +
                     ": invalid or missing deviceId.");
