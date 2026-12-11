@@ -2,67 +2,100 @@ package com.kidguard.app.service;
 
 import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
 import java.util.Map;
 
 public final class NativeStreamBridge {
+    private static final String TAG = "NativeStreamBridge";
+
     private NativeStreamBridge() {}
 
     public static boolean startCameraService(Context context, Map<?, ?> args) {
         if (context == null || args == null) return false;
-        Intent intent = new Intent(context.getApplicationContext(), CameraForegroundService.class);
-        intent.setAction(CameraForegroundService.ACTION_START);
-        intent.putExtra(CameraForegroundService.EXTRA_MODE, "camera");
-        putCommonExtras(intent, args);
-        Object facing = args.get("cameraFacing");
-        intent.putExtra(
-                CameraForegroundService.EXTRA_CAMERA_FACING,
-                facing != null ? String.valueOf(facing) : "back"
-        );
-        ContextCompat.startForegroundService(context.getApplicationContext(), intent);
-        return true;
+        try {
+            Context applicationContext = context.getApplicationContext();
+            Intent intent = new Intent(applicationContext, CameraForegroundService.class);
+            intent.setAction(CameraForegroundService.ACTION_START);
+            intent.putExtra(CameraForegroundService.EXTRA_MODE, "camera");
+            putCommonExtras(intent, args);
+            Object facing = args.get("cameraFacing");
+            intent.putExtra(
+                    CameraForegroundService.EXTRA_CAMERA_FACING,
+                    facing != null ? String.valueOf(facing) : "back"
+            );
+            ContextCompat.startForegroundService(applicationContext, intent);
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to start camera service.", error);
+            return false;
+        }
     }
 
     public static boolean stopCameraService(Context context) {
         if (context == null) return false;
-        Intent intent = new Intent(context.getApplicationContext(), CameraForegroundService.class);
-        intent.setAction(CameraForegroundService.ACTION_STOP);
-        intent.putExtra(CameraForegroundService.EXTRA_MODE, "camera");
-        ContextCompat.startForegroundService(context.getApplicationContext(), intent);
-        return true;
+        try {
+            Context applicationContext = context.getApplicationContext();
+            Intent intent = new Intent(applicationContext, CameraForegroundService.class);
+            intent.setAction(CameraForegroundService.ACTION_STOP);
+            intent.putExtra(CameraForegroundService.EXTRA_MODE, "camera");
+            ContextCompat.startForegroundService(applicationContext, intent);
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to request camera service stop.", error);
+            return false;
+        }
     }
 
     public static boolean switchCamera(Context context, Map<?, ?> args) {
         if (context == null || args == null) return false;
-        Intent intent = new Intent(context.getApplicationContext(), CameraForegroundService.class);
-        intent.setAction(CameraForegroundService.ACTION_SWITCH_CAMERA);
-        intent.putExtra(CameraForegroundService.EXTRA_MODE, "camera");
-        putIfPresent(intent, CameraForegroundService.EXTRA_DEVICE_ID, args.get("deviceId"));
-        putIfPresent(intent, CameraForegroundService.EXTRA_CAMERA_FACING, args.get("cameraFacing"));
-        putIfPresent(intent, "commandId", args.get("commandId"));
-        ContextCompat.startForegroundService(context.getApplicationContext(), intent);
-        return true;
+        try {
+            Context applicationContext = context.getApplicationContext();
+            Intent intent = new Intent(applicationContext, CameraForegroundService.class);
+            intent.setAction(CameraForegroundService.ACTION_SWITCH_CAMERA);
+            intent.putExtra(CameraForegroundService.EXTRA_MODE, "camera");
+            putIfPresent(intent, CameraForegroundService.EXTRA_DEVICE_ID, args.get("deviceId"));
+            putIfPresent(intent, CameraForegroundService.EXTRA_CAMERA_FACING, args.get("cameraFacing"));
+            putIfPresent(intent, "commandId", args.get("commandId"));
+            ContextCompat.startForegroundService(applicationContext, intent);
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to switch camera.", error);
+            return false;
+        }
     }
 
     public static boolean startAudioService(Context context, Map<?, ?> args) {
         if (context == null || args == null) return false;
-        Intent intent = new Intent(context.getApplicationContext(), AudioForegroundService.class);
-        intent.setAction(CameraForegroundService.ACTION_START);
-        intent.putExtra(CameraForegroundService.EXTRA_MODE, "audio");
-        putCommonExtras(intent, args);
-        ContextCompat.startForegroundService(context.getApplicationContext(), intent);
-        return true;
+        try {
+            Context applicationContext = context.getApplicationContext();
+            Intent intent = new Intent(applicationContext, AudioForegroundService.class);
+            intent.setAction(CameraForegroundService.ACTION_START);
+            intent.putExtra(CameraForegroundService.EXTRA_MODE, "audio");
+            putCommonExtras(intent, args);
+            ContextCompat.startForegroundService(applicationContext, intent);
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to start audio service.", error);
+            return false;
+        }
     }
 
     public static boolean stopAudioService(Context context) {
         if (context == null) return false;
-        Intent intent = new Intent(context.getApplicationContext(), AudioForegroundService.class);
-        intent.setAction(CameraForegroundService.ACTION_STOP);
-        intent.putExtra(CameraForegroundService.EXTRA_MODE, "audio");
-        ContextCompat.startForegroundService(context.getApplicationContext(), intent);
-        return true;
+        try {
+            Context applicationContext = context.getApplicationContext();
+            Intent intent = new Intent(applicationContext, AudioForegroundService.class);
+            intent.setAction(CameraForegroundService.ACTION_STOP);
+            intent.putExtra(CameraForegroundService.EXTRA_MODE, "audio");
+            ContextCompat.startForegroundService(applicationContext, intent);
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to stop audio service.", error);
+            return false;
+        }
     }
 
     private static void putCommonExtras(Intent intent, Map<?, ?> args) {

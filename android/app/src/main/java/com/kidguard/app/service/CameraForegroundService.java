@@ -94,7 +94,7 @@ public class CameraForegroundService extends Service {
     public static final String EXTRA_RESULT_DATA = "resultData";
 
     private static final String TAG = "KidGuardCameraService";
-    private static final String CHANNEL_ID = "active_stream";
+    private static final String CHANNEL_ID = "active_stream_quiet_v2";
     private static final int CAMERA_NOTIFICATION_ID = 4103;
     private static final int AUDIO_NOTIFICATION_ID = 4104;
     private static final int SCREEN_NOTIFICATION_ID = 4105;
@@ -308,6 +308,17 @@ public class CameraForegroundService extends Service {
 
     @Override
     public synchronized int onStartCommand(Intent intent, int flags, int startId) {
+        if (stopped || mode == null) {
+            mode = this instanceof AudioForegroundService ? "audio" : "camera";
+        }
+        if (!startForegroundSafe()) {
+            if (intent == null || !ACTION_STOP.equals(intent.getAction())) {
+                sendStatus("error", "Unable to start the foreground notification.");
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+        }
+
         ensureSignalingExecutor();
 
         String action = intent == null ? ACTION_RESTORE : intent.getAction();
@@ -445,16 +456,6 @@ public class CameraForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
-        try {
-            startForegroundForCurrentMode();
-        } catch (RuntimeException error) {
-            Log.e(TAG, "Unable to promote the stream service immediately.", error);
-            releaseWakeLock();
-            sendStatus("error", "Unable to start the foreground notification.");
-            stopSelf(startId);
-            return START_NOT_STICKY;
-        }
-
         stopped = false;
         remoteDescriptionSet = false;
         lastRemoteOfferSdp = "";
@@ -528,6 +529,17 @@ public class CameraForegroundService extends Service {
             startForeground(notificationId(), notification);
         }
         acquireWakeLock();
+    }
+
+    private boolean startForegroundSafe() {
+        try {
+            startForegroundForCurrentMode();
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to promote the stream service immediately.", error);
+            releaseWakeLock();
+            return false;
+        }
     }
 
     private static boolean isRestartableMode(String streamMode) {
@@ -1246,38 +1258,36 @@ public class CameraForegroundService extends Service {
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, "Active KidGuard stream", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("Shows while camera or audio streaming is active.");
+                CHANNEL_ID, "Device Protection Service", NotificationManager.IMPORTANCE_LOW);
+        channel.setDescription("Keeps background sync and safety monitoring active.");
+        channel.setSound(null, null);
+        channel.enableVibration(false);
+        channel.setShowBadge(false);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.createNotificationChannel(channel);
     }
 
     private Notification buildNotification() {
-        Intent stopIntent = new Intent(this, getClass());
-        stopIntent.setAction(ACTION_STOP);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent stop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? PendingIntent.getForegroundService(this, 0, stopIntent, flags)
-                : PendingIntent.getService(this, 0, stopIntent, flags);
-
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent open = PendingIntent.getActivity(this, 1, openIntent, flags);
-        boolean screen = "screen".equals(mode);
+
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher)
-                .setContentTitle(screen ? "Screen sharing is active" :
-                        "audio".equals(mode) ? "Microphone stream is active" : "Camera stream is active")
-                .setContentText(screen
-                        ? "KidGuard is sharing this screen. Tap Stop to end."
-                        : "audio".equals(mode)
-                            ? "KidGuard microphone is in use. Tap Stop to end."
-                            : "KidGuard camera and microphone are in use. Tap Stop to end.")
+                .setSmallIcon(R.drawable.ic_stat_kidguard)
+                .setContentTitle("KidGuard")
+                .setContentText("Protection active")
                 .setContentIntent(open)
                 .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
-                .addAction(0, "Stop stream", stop)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .build();
     }
 

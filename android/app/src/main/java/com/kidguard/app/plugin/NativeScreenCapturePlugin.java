@@ -372,7 +372,12 @@ public class NativeScreenCapturePlugin extends Plugin {
 
     @PluginMethod
     public void stopCameraService(PluginCall call) {
-        requestMediaServiceStop(call, CameraForegroundService.class, "camera");
+        try {
+            requestMediaServiceStop(call, CameraForegroundService.class, "camera");
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to stop the native camera stream.", error);
+            rejectMediaServiceStop(call, "camera", error);
+        }
     }
 
     @PluginMethod
@@ -385,12 +390,12 @@ public class NativeScreenCapturePlugin extends Plugin {
             Class<? extends CameraForegroundService> serviceClass,
             String mode
     ) {
-        Context context = getContext();
-        if (context == null) {
-            call.reject("Unable to stop the native " + mode + " stream because plugin context is unavailable.");
-            return;
-        }
         try {
+            Context context = getContext();
+            if (context == null) {
+                call.reject("Unable to stop the native " + mode + " stream because plugin context is unavailable.");
+                return;
+            }
             CameraForegroundService.clearSavedStreamConfiguration(context, mode);
             boolean stopped = serviceClass == AudioForegroundService.class
                     ? NativeStreamBridge.stopAudioService(context)
@@ -400,8 +405,22 @@ public class NativeScreenCapturePlugin extends Plugin {
                 return;
             }
             call.resolve();
-        } catch (RuntimeException error) {
-            call.reject("Unable to stop the native " + mode + " stream cleanly: " + error.getMessage(), error);
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to stop the native " + mode + " stream cleanly.", error);
+            rejectMediaServiceStop(call, mode, error);
+        }
+    }
+
+    private void rejectMediaServiceStop(PluginCall call, String mode, Throwable error) {
+        String message = "Unable to stop the native " + mode + " stream cleanly: " + error.getMessage();
+        try {
+            if (error instanceof Exception) {
+                call.reject(message, (Exception) error);
+            } else {
+                call.reject(message, new RuntimeException(error));
+            }
+        } catch (Throwable rejectError) {
+            Log.e(TAG, "Unable to report the native " + mode + " stream stop failure.", rejectError);
         }
     }
 
