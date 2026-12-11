@@ -101,6 +101,7 @@ lib/
 npm install
 cp .env.example .env
 # Set VITE_METERED_API_KEY in .env before starting the dev server.
+# For GitHub Actions APK builds, add VITE_METERED_API_KEY as a repository Actions secret.
 npm run build
 npm run dev
 

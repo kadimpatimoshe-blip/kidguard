@@ -40,6 +40,8 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
       - name: Install dependencies and build web app
+        env:
+          VITE_METERED_API_KEY: ${{ secrets.VITE_METERED_API_KEY }}
         run: |
           npm ci || npm install
           npm run build

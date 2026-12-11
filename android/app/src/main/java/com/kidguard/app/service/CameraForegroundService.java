@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat;
 
 import com.kidguard.app.MainActivity;
 import com.kidguard.app.R;
+import com.kidguard.app.receiver.BootCompletedReceiver;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -311,13 +312,6 @@ public class CameraForegroundService extends Service {
         if (stopped || mode == null) {
             mode = this instanceof AudioForegroundService ? "audio" : "camera";
         }
-        if (!startForegroundSafe()) {
-            if (intent == null || !ACTION_STOP.equals(intent.getAction())) {
-                sendStatus("error", "Unable to start the foreground notification.");
-                stopSelf(startId);
-                return START_NOT_STICKY;
-            }
-        }
 
         ensureSignalingExecutor();
 
@@ -452,6 +446,12 @@ public class CameraForegroundService extends Service {
 
         if ("audio".equals(mode) && !hasAudioPermission) {
             sendStatus("error", "Microphone permission is required to start audio streaming.");
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+
+        if (!startForegroundSafe()) {
+            sendStatus("error", "Unable to start the foreground notification.");
             stopSelf(startId);
             return START_NOT_STICKY;
         }
@@ -735,14 +735,15 @@ public class CameraForegroundService extends Service {
                 videoTrack = factory.createVideoTrack("kidguard-video", videoSource);
                 peerConnection.addTrack(videoTrack, Collections.singletonList("kidguard-stream"));
             }
-            boolean microphonePermissionGranted = ContextCompat.checkSelfPermission(
-                    this,
-                    android.Manifest.permission.RECORD_AUDIO
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
-            if ("audio".equals(mode) && !microphonePermissionGranted) {
+            boolean canCaptureAudio = hasAudioPermission &&
+                    ContextCompat.checkSelfPermission(
+                            this,
+                            android.Manifest.permission.RECORD_AUDIO
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if ("audio".equals(mode) && !canCaptureAudio) {
                 throw new IllegalStateException("Microphone permission is required for audio streaming.");
             }
-            if (!"screen".equals(mode) && hasAudioPermission && microphonePermissionGranted) {
+            if (!"screen".equals(mode) && canCaptureAudio) {
                 audioSource = factory.createAudioSource(new MediaConstraints());
                 audioTrack = factory.createAudioTrack("kidguard-audio", audioSource);
                 peerConnection.addTrack(audioTrack, Collections.singletonList("kidguard-stream"));
@@ -965,8 +966,8 @@ public class CameraForegroundService extends Service {
                 }
             }
         } catch (Exception error) {
-            Log.e(TAG, "Native WebRTC signaling poll failed.", error);
-            sendStatus("signaling_error", "RTDB signaling temporarily failed.");
+            Log.e(TAG, "Native WebRTC signaling poll failed: " + error.getMessage(), error);
+            sendStatus("signaling_error", error.getMessage());
         }
         if (!stopped) scheduleSignalingPoll();
     }
@@ -1307,6 +1308,14 @@ public class CameraForegroundService extends Service {
             renewWakeLockIfNeeded();
             ACTIVE_STREAMS.put(mode, deviceId);
             ACTIVE_SERVICE_INSTANCES.put(mode, this);
+            if (HeartbeatForegroundService.isRecoveryEnabled(this) &&
+                    !HeartbeatForegroundService.isRecoveryPaused(this) &&
+                    HeartbeatForegroundService.hasValidRecoverySession(this)) {
+                if (!HeartbeatForegroundService.isRunning()) {
+                    BootCompletedReceiver.startHeartbeatService(this, "task-removed");
+                }
+                HeartbeatWorkScheduler.ensureScheduled(this);
+            }
         }
         super.onTaskRemoved(rootIntent);
     }
