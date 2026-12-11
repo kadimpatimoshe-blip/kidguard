@@ -14,15 +14,23 @@ const STUN_SERVERS: RTCIceServer[] = [
     ],
   },
 ];
-const EXPRESS_TURN_SERVER: RTCIceServer = {
-  urls: [
-    'turn:free.expressturn.com:3478',
-    'turn:free.expressturn.com:3478?transport=tcp',
-  ],
-  username: import.meta.env.VITE_EXPRESSTURN_USERNAME || '000000002112371149',
-  credential: import.meta.env.VITE_EXPRESSTURN_PASSWORD || 'O2NkCSkKyKfcMsaPIOtc8hSop6g=',
-};
-const FALLBACK_ICE_SERVERS: RTCIceServer[] = [...STUN_SERVERS, EXPRESS_TURN_SERVER];
+const expressTurnUsername = import.meta.env.VITE_EXPRESSTURN_USERNAME as string | undefined;
+const expressTurnPassword = import.meta.env.VITE_EXPRESSTURN_PASSWORD as string | undefined;
+const EXPRESS_TURN_SERVER: RTCIceServer | null =
+  expressTurnUsername && expressTurnPassword
+    ? {
+        urls: [
+          'turn:free.expressturn.com:3478',
+          'turn:free.expressturn.com:3478?transport=tcp',
+        ],
+        username: expressTurnUsername,
+        credential: expressTurnPassword,
+      }
+    : null;
+const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
+  ...STUN_SERVERS,
+  ...(EXPRESS_TURN_SERVER ? [EXPRESS_TURN_SERVER] : []),
+];
 const ICE_SERVERS_CACHE_TTL_MS = 5 * 60 * 1000;
 let cachedIceServers: { expiresAt: number; servers: RTCIceServer[] } | null = null;
 let iceServersRequest: Promise<RTCIceServer[]> | null = null;
@@ -33,7 +41,7 @@ let turnFallbackWarningLogged = false;
 const warnTurnFallback = (reason: string) => {
   if (turnFallbackWarningLogged) return;
   turnFallbackWarningLogged = true;
-  console.warn(`[KidGuard ICE] ${reason} Using configured fallback ICE servers; Metered TURN may be unavailable.`);
+  console.warn(`[KidGuard ICE] ${reason} Using configured fallback ICE servers; TURN relay may be unavailable.`);
 };
 
 export const peerConfiguration: RTCConfiguration = {

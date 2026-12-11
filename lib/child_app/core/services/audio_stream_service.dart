@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'rtdb_client_service.dart';
 import 'foreground_task_service.dart';
+import '../../../shared/ice_server_config.dart';
 
 /// Real Hardware Microphone Audio Streaming Service for Child Device
 /// Captures physical microphone input using `flutter_webrtc` and streams over peer connection.
@@ -62,9 +63,7 @@ class AudioStreamService {
 
       // 2. Initialize real WebRTC PeerConnection for Audio Relay
       final rtcConfig = <String, dynamic>{
-        'iceServers': [
-          {'urls': 'stun:stun.l.google.com:19302'},
-        ],
+        'iceServers': IceServerConfig.iceServers,
         'sdpSemantics': 'unified-plan',
       };
 

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'foreground_task_service.dart';
 import 'rtdb_client_service.dart';
+import '../../../shared/ice_server_config.dart';
 
 class CameraStreamService {
   static const MethodChannel _channel =
@@ -67,10 +68,7 @@ class CameraStreamService {
         'databaseURL': databaseURL,
         'refreshToken': refreshToken,
         'iceServers': jsonEncode(
-          iceServers ??
-              [
-                {'urls': 'stun:stun.l.google.com:19302'},
-              ],
+          iceServers ?? IceServerConfig.iceServers,
         ),
         'cameraFacing': _cameraFacing,
         'mode': 'camera',

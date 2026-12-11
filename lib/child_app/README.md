@@ -26,9 +26,13 @@ A standalone, production-ready child device companion client built in Flutter us
 
 ### 3. Real WebRTC Video, Display Media & Audio (`flutter_webrtc`)
 - **Plugin**: `flutter_webrtc: ^0.11.7`
-- **Camera Streaming** (`CameraStreamService`): Real device hardware camera capture (`navigator.mediaDevices.getUserMedia`) with back/front lens switching (`Helper.switchCamera`) and live WebRTC signaling over RTDB.
-- **Screen Mirroring** (`ScreenMirrorService`): Real Android 14 `MediaProjection` screen capture using `navigator.mediaDevices.getDisplayMedia` with real video tracks streamed over WebRTC peer connections.
+- **Camera Streaming** (`CameraStreamService`): Native camera capture and WebRTC signaling over RTDB, with back/front lens switching.
+- **Screen Mirroring** (`ScreenMirrorService`): Android `MediaProjection` frame capture published through RTDB; this path does not create an ICE peer connection.
 - **Microphone Audio** (`AudioStreamService`): Real physical microphone capture with echo cancellation and noise suppression streamed over peer connection.
+- Camera and audio peer connections share `IceServerConfig`: Cloudflare/Google STUN first, then ExpressTURN UDP/TCP when credentials are provided.
+- Supply refreshed ExpressTURN credentials at Flutter build time; for example:
+  `flutter build apk --dart-define=EXPRESSTURN_USERNAME="$EXPRESSTURN_USERNAME" --dart-define=EXPRESSTURN_PASSWORD="$EXPRESSTURN_PASSWORD"`.
+  The current GitHub Actions workflow builds the Capacitor app; it injects `EXPRESSTURN_USERNAME` and `EXPRESSTURN_PASSWORD` repository secrets into the Vite build. If adding a Flutter APK build, pass those secrets as environment variables to its `flutter build` command. Dart defines are embedded in the APK, so use TURN credentials intended for client distribution and rotate exposed credentials before release.
 - Signaling paths: `/devices/{pairingCode}/stream` for camera and `/devices/{deviceId}/screen` for screen mirroring.
 
 ### 4. Android 14 (API 34) Foreground Services (`flutter_foreground_task`)
@@ -55,7 +59,7 @@ lib/child_app/
 │       ├── battery_service.dart         # Real hardware battery_plus telemetry to RTDB
 │       ├── location_service.dart        # Real geolocator high-accuracy GPS tracking
 │       ├── camera_stream_service.dart   # Real flutter_webrtc camera streaming & lens toggle
-│       ├── screen_mirror_service.dart   # Real MediaProjection getDisplayMedia WebRTC stream
+│       ├── screen_mirror_service.dart   # MediaProjection frame capture to RTDB
 │       ├── audio_stream_service.dart    # Real hardware microphone WebRTC audio stream
 │       ├── foreground_task_service.dart # Android 14 API 34 Foreground Task manager
 │       ├── rtdb_client_service.dart     # Direct Firebase Realtime Database REST/WS client

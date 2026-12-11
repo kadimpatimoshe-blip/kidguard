@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:firebase_database/firebase_database.dart';
 import '../../child_app/core/services/rtdb_client_service.dart';
+import '../../shared/ice_server_config.dart';
 
 /// Real WebRTC Streaming & Media Rendering Service for Parent Console
 /// Manages real P2P video/audio streams and RTDB signaling with the child device.
@@ -71,11 +72,7 @@ class ParentWebRtcService {
   }
 
   final Map<String, dynamic> _rtcConfiguration = {
-    'iceServers': [
-      {'urls': 'stun:stun.l.google.com:19302'},
-      {'urls': 'stun:stun1.l.google.com:19302'},
-      {'urls': 'stun:stun2.l.google.com:19302'},
-    ],
+    'iceServers': IceServerConfig.iceServers,
     'sdpSemantics': 'unified-plan',
   };
 

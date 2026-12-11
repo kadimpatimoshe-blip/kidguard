@@ -42,6 +42,8 @@ jobs:
       - name: Install dependencies and build web app
         env:
           VITE_METERED_API_KEY: ${{ secrets.VITE_METERED_API_KEY }}
+          VITE_EXPRESSTURN_USERNAME: ${{ secrets.EXPRESSTURN_USERNAME }}
+          VITE_EXPRESSTURN_PASSWORD: ${{ secrets.EXPRESSTURN_PASSWORD }}
         run: |
           npm ci || npm install
           npm run build

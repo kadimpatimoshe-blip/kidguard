@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter/foundation.dart';
+import '../../../shared/ice_server_config.dart';
 
 class KidGuardWebRTC {
   final Map<String, dynamic> config = {
-    'iceServers': [
-      {'urls': 'stun:stun.l.google.com:19302'},
-      {'urls': 'stun:stun1.l.google.com:19302'},
-    ],
+    'iceServers': IceServerConfig.iceServers,
     'iceTransportPolicy': 'all',
   };
 
