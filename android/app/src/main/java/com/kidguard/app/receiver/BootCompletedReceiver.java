@@ -43,11 +43,13 @@ public class BootCompletedReceiver extends BroadcastReceiver {
 
         String deviceId = HeartbeatForegroundService.getDeviceId(context);
         String uid = HeartbeatForegroundService.getUid(context);
-        if (!deviceId.matches("[A-Z0-9_-]{4,128}") ||
-                !uid.matches("[A-Za-z0-9_-]{1,128}") ||
-                HeartbeatForegroundService.getRefreshToken(context).isEmpty()) {
+        boolean validDeviceId = deviceId.matches("[A-Z0-9_-]{4,128}");
+        boolean validUid = uid.matches("[A-Za-z0-9_-]{1,128}");
+        boolean hasRefreshToken = !HeartbeatForegroundService.getRefreshToken(context).isEmpty();
+        if (!validDeviceId || !validUid || !hasRefreshToken) {
             Log.w(TAG, "Skipping service start on action=" + action +
-                    ": invalid or missing deviceId.");
+                    ": deviceIdValid=" + validDeviceId + ", uidValid=" + validUid +
+                    ", refreshTokenPresent=" + hasRefreshToken + ".");
             return false;
         }
 
@@ -87,8 +89,7 @@ public class BootCompletedReceiver extends BroadcastReceiver {
             return true;
         } catch (RuntimeException error) {
             Log.w(TAG, "Failed to start HeartbeatForegroundService on action=" + action +
-                    "; waiting until the app is opened again.", error);
-            HeartbeatForegroundService.pauseRecovery(context);
+                    "; preserving recovery state for a later retry.", error);
             return false;
         }
     }

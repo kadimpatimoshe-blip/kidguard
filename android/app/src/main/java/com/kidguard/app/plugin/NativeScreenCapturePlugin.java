@@ -489,8 +489,8 @@ public class NativeScreenCapturePlugin extends Plugin {
             HeartbeatWorkScheduler.cancel(context);
             call.resolve();
         } catch (RuntimeException error) {
-            Log.w(TAG, "Heartbeat foreground service start failed; recovery is paused.", error);
-            HeartbeatForegroundService.pauseRecovery(context);
+            Log.w(TAG, "Heartbeat foreground service start failed; preserving recovery state.", error);
+            HeartbeatWorkScheduler.ensureScheduled(context);
             call.reject("Unable to start the device heartbeat service: " + error.getMessage(), error);
         }
     }
