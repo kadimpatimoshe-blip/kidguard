@@ -312,7 +312,6 @@ public class CameraForegroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        startForegroundSafe();
     }
 
     @Override
@@ -322,18 +321,39 @@ public class CameraForegroundService extends Service {
         }
         String action = intent == null ? ACTION_RESTORE : intent.getAction();
         boolean restoring = ACTION_RESTORE.equals(action);
-        hasAudioPermission = restoring || intent == null ||
-                intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true);
-        if (!startForegroundSafe()) return START_NOT_STICKY;
-
         if (ACTION_STOP.equals(action)) {
-            if (stopped) {
-                stopStreaming("stopped", true, true);
-                return START_NOT_STICKY;
-            }
             stopStreaming("stopped", true, true);
             return START_NOT_STICKY;
         }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
+            Log.w(TAG, "Rejecting background " + mode + " foreground-service start.");
+            BootCompletedReceiver.startHeartbeatService(this, "camera-background-rejected");
+            HeartbeatWorkScheduler.ensureScheduled(this);
+            String commandId = intent == null ? null : intent.getStringExtra("commandId");
+            sendStatus(
+                    "error",
+                    "Open KidGuard on the child device to start camera or microphone streaming.",
+                    commandId
+            );
+            stopStreaming("error", false, false);
+            return START_NOT_STICKY;
+        }
+
+        if (!(this instanceof AudioForegroundService) &&
+                ContextCompat.checkSelfPermission(
+                        this,
+                        android.Manifest.permission.CAMERA
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            String commandId = intent == null ? null : intent.getStringExtra("commandId");
+            sendStatus("error", "Camera permission is required to start camera streaming.", commandId);
+            stopStreaming("error", false, false);
+            return START_NOT_STICKY;
+        }
+
+        hasAudioPermission = restoring || intent == null ||
+                intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true);
+        if (!startForegroundSafe()) return START_NOT_STICKY;
 
         ensureSignalingExecutor();
 
@@ -392,13 +412,6 @@ public class CameraForegroundService extends Service {
                         android.content.pm.PackageManager.PERMISSION_GRANTED;
         hasAudioPermission = audioPermissionGranted &&
                 (restoring || intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true));
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
-            Log.w(TAG, "Rejecting background " + mode + " foreground-service start.");
-            sendStatus("error", "Open KidGuard on the child device to start camera or microphone streaming.");
-            stopStreaming("error", false, false);
-            return START_NOT_STICKY;
-        }
 
         if (restoring) {
             try {
@@ -513,6 +526,13 @@ public class CameraForegroundService extends Service {
             if (this instanceof AudioForegroundService && !microphonePermissionGranted) {
                 throw new SecurityException("Microphone permission is required for the audio foreground service.");
             }
+            boolean cameraPermissionGranted = ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.CAMERA
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (!(this instanceof AudioForegroundService) && !cameraPermissionGranted) {
+                throw new SecurityException("Camera permission is required for the camera foreground service.");
+            }
             int serviceType = this instanceof AudioForegroundService
                     ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                     : ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA |
@@ -545,18 +565,27 @@ public class CameraForegroundService extends Service {
         try {
             startForegroundForCurrentMode();
             return true;
-        } catch (Throwable error) {
+        } catch (SecurityException error) {
+            Log.e(TAG, "Camera or microphone foreground-service promotion was denied.", error);
+            foregroundStartFailed = true;
+            promoteSafeFallbackAndStop();
+            return false;
+        } catch (RuntimeException error) {
             Log.e(TAG, "Unable to promote the stream service immediately.", error);
             foregroundStartFailed = true;
-            try {
-                startFallbackForeground();
-            } catch (Throwable fallbackError) {
-                Log.e(TAG, "Unable to promote the fallback foreground notification.", fallbackError);
-            }
-            releaseWakeLock();
-            stopSelf();
+            promoteSafeFallbackAndStop();
             return false;
         }
+    }
+
+    private void promoteSafeFallbackAndStop() {
+        try {
+            startFallbackForeground();
+        } catch (RuntimeException fallbackError) {
+            Log.e(TAG, "Unable to promote the fallback foreground notification.", fallbackError);
+        }
+        releaseWakeLock();
+        stopSelf();
     }
 
     private void startFallbackForeground() {
@@ -569,6 +598,7 @@ public class CameraForegroundService extends Service {
             channel.setSound(null, null);
             channel.enableVibration(false);
             channel.setShowBadge(false);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager == null) {
                 throw new IllegalStateException("NotificationManager is unavailable.");
@@ -584,35 +614,17 @@ public class CameraForegroundService extends Service {
                 .setContentTitle("KidGuard")
                 .setContentText("Service is stopping")
                 .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_SECRET)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .build();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            boolean microphonePermissionGranted = ContextCompat.checkSelfPermission(
-                    this,
-                    android.Manifest.permission.RECORD_AUDIO
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
-            boolean cameraPermissionGranted = ContextCompat.checkSelfPermission(
-                    this,
-                    android.Manifest.permission.CAMERA
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
-            int serviceType = 0;
-            if (this instanceof AudioForegroundService) {
-                if (microphonePermissionGranted) {
-                    serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-                }
-            } else {
-                if (cameraPermissionGranted) {
-                    serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
-                }
-                if (hasAudioPermission && microphonePermissionGranted) {
-                    serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-                }
-            }
-            if (serviceType != 0) {
-                startForeground(notificationId(), notification, serviceType);
-            } else {
-                startForeground(notificationId(), notification);
-            }
+            startForeground(
+                    notificationId(),
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            );
         } else {
             startForeground(notificationId(), notification);
         }
@@ -1391,11 +1403,18 @@ public class CameraForegroundService extends Service {
     }
 
     private void sendStatus(String status, String message) {
+        sendStatus(status, message, null);
+    }
+
+    private void sendStatus(String status, String message, String commandId) {
         Intent event = new Intent(ACTION_EVENT);
         event.setPackage(getPackageName());
         event.putExtra(EXTRA_STATUS, status);
         if (mode != null) event.putExtra(EXTRA_MODE, mode);
         if (message != null) event.putExtra("message", message);
+        if (commandId != null && !commandId.trim().isEmpty()) {
+            event.putExtra("commandId", commandId.trim());
+        }
         sendBroadcast(event);
     }
 

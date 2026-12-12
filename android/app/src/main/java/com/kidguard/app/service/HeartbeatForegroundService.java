@@ -821,6 +821,7 @@ public class HeartbeatForegroundService extends Service {
             channel.setSound(null, null);
             channel.enableVibration(false);
             channel.setShowBadge(false);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null) manager.createNotificationChannel(channel);
@@ -836,11 +837,13 @@ public class HeartbeatForegroundService extends Service {
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
                 .build();
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
+        HeartbeatWorkScheduler.ensureScheduled(this);
         super.onTaskRemoved(rootIntent);
     }
 
