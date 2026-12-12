@@ -556,6 +556,10 @@ public class HeartbeatForegroundService extends Service {
             serviceIntent.putExtra(CameraForegroundService.EXTRA_CAMERA_FACING, facing.trim());
         }
         try {
+            if (mediaStreamStart) {
+                Log.i(TAG, "Dispatching native " + mode + " stream start to " +
+                        serviceClass.getSimpleName() + ".");
+            }
             if (CameraForegroundService.ACTION_START.equals(action) ||
                     MediaProjectionForegroundService.ACTION_START.equals(action) ||
                     LocationForegroundService.ACTION_START.equals(action)) {

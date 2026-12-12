@@ -1260,13 +1260,24 @@ const AppContent: React.FC = () => {
       return;
     }
 
-    const isAndroidNative =
-      Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('NativeScreenCapture');
+    const isAndroid = Capacitor.getPlatform() === 'android';
+    const hasNativeStreamingPlugin = Capacitor.isPluginAvailable('NativeScreenCapture');
+    const isAndroidNative = isAndroid && hasNativeStreamingPlugin;
+    if (isAndroid && !hasNativeStreamingPlugin) {
+      const message = 'Native microphone streaming is unavailable on this Android build.';
+      console.error(`[KidGuard] ${message} Browser capture is disabled on Android.`);
+      setAudioSignalingStatus(message);
+      showToast(message);
+      setAudioStreamActive(false);
+      return;
+    }
+
     if (isAndroidNative) {
       let active = true;
       let statusListener: { remove: () => Promise<void> } | null = null;
       const startNativeAudio = async () => {
         try {
+          console.info('[KidGuard] Dispatching native audio service start.');
           statusListener = await NativeScreenCapture.addListener('cameraStatus', (event) => {
             if (!active || (event.mode && event.mode !== 'audio')) return;
             if (event.status === 'started' || event.status === 'connected') {
@@ -1297,9 +1308,11 @@ const AppContent: React.FC = () => {
             parentUid: childParentUid || '',
             iceServers: JSON.stringify(rtcConfiguration.iceServers),
           });
+          console.info('[KidGuard] Native audio service start accepted.');
         } catch (error) {
           if (!active) return;
           const message = error instanceof Error ? error.message : 'Failed to start native microphone stream.';
+          console.error('[KidGuard] Native audio service start failed:', message);
           setAudioSignalingStatus(`Error: ${message}`);
           setAudioStreamActive(false);
           stopNativeAudioService();
@@ -1578,11 +1591,23 @@ const AppContent: React.FC = () => {
     let cameraStatusListener: { remove: () => Promise<void> } | null = null;
     cameraStartRequestedRef.current = true;
 
-    const isAndroidNative =
-      Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('NativeScreenCapture');
+    const isAndroid = Capacitor.getPlatform() === 'android';
+    const hasNativeStreamingPlugin = Capacitor.isPluginAvailable('NativeScreenCapture');
+    const isAndroidNative = isAndroid && hasNativeStreamingPlugin;
+    if (isAndroid && !hasNativeStreamingPlugin) {
+      const message = 'Native camera streaming is unavailable on this Android build.';
+      console.error(`[KidGuard] ${message} Browser capture is disabled on Android.`);
+      setChildStreamStatus(message);
+      showToast(message);
+      setCameraStreamActive(false);
+      return;
+    }
 
     const startCameraSession = async () => {
       if (isAndroidNative) {
+        console.info('[KidGuard] Dispatching native camera service start.', {
+          cameraFacing: cameraFacingRef.current === 'user' ? 'front' : 'back',
+        });
         cameraStatusListener = await NativeScreenCapture.addListener('cameraStatus', (event) => {
           if (!active || (event.mode && event.mode !== 'camera')) return;
           if (event.status === 'stop_requested' || event.status === 'stopped') {
@@ -1638,6 +1663,7 @@ const AppContent: React.FC = () => {
           cameraFacing: cameraFacingRef.current === 'user' ? 'front' : 'back',
           iceServers: JSON.stringify(rtcConfiguration.iceServers),
         });
+        console.info('[KidGuard] Native camera service start accepted.');
         return;
       }
 
@@ -1680,6 +1706,7 @@ const AppContent: React.FC = () => {
     void startCameraSession().catch((err: unknown) => {
       if (!active) return;
       const message = err instanceof Error ? err.message : 'Failed to start camera stream';
+      if (isAndroidNative) console.error('[KidGuard] Native camera service start failed:', message);
       setChildStreamStatus(`Failed to start stream: ${message}`);
       showToast(`Camera Error: ${message}`);
       setCameraStreamActive(false);

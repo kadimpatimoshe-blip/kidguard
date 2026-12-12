@@ -211,7 +211,10 @@ public class CameraForegroundService extends Service {
         ActivityManager.RunningAppProcessInfo processInfo =
                 new ActivityManager.RunningAppProcessInfo();
         ActivityManager.getMyMemoryState(processInfo);
-        return processInfo.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+        return processInfo.importance ==
+                        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+                processInfo.importance ==
+                        ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
     }
 
     public static boolean restartSavedStream(Context context, String streamMode) {
@@ -342,6 +345,8 @@ public class CameraForegroundService extends Service {
         hasAudioPermission = restoring || intent == null ||
                 intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true);
         boolean foregroundPromoted = startForegroundSafe();
+        Log.i(TAG, "onStartCommand action=" + action + " mode=" + mode +
+                " foregroundPromoted=" + foregroundPromoted);
 
         if (ACTION_STOP.equals(action)) {
             stopStreaming("stopped", true, true);
@@ -588,6 +593,7 @@ public class CameraForegroundService extends Service {
         if (foregroundStartFailed) return false;
         try {
             startForegroundForCurrentMode();
+            Log.i(TAG, "startForeground_ok mode=" + mode);
             return true;
         } catch (SecurityException error) {
             Log.e(TAG, "Camera or microphone foreground-service promotion was denied.", error);
@@ -605,6 +611,8 @@ public class CameraForegroundService extends Service {
     private void promoteSafeFallback() {
         try {
             startFallbackForeground();
+            String type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? "dataSync" : "legacy";
+            Log.i(TAG, "startForeground_fallback_ok mode=" + mode + " type=" + type);
         } catch (RuntimeException fallbackError) {
             Log.e(TAG, "Unable to promote the fallback foreground notification.", fallbackError);
         }
@@ -773,6 +781,7 @@ public class CameraForegroundService extends Service {
     private void startStreaming(Intent intent) {
         if (stopped) return;
         try {
+            Log.i(TAG, "webrtc_init mode=" + mode);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 if ("camera".equals(mode) &&
                         checkSelfPermission(android.Manifest.permission.CAMERA) !=
@@ -810,6 +819,7 @@ public class CameraForegroundService extends Service {
                 @Override public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
                     if (state == PeerConnection.IceConnectionState.CONNECTED ||
                             state == PeerConnection.IceConnectionState.COMPLETED) {
+                        Log.i(TAG, "connected mode=" + mode);
                         sendStatus("connected", null);
                     } else if (state == PeerConnection.IceConnectionState.FAILED ||
                             state == PeerConnection.IceConnectionState.DISCONNECTED) {
@@ -840,6 +850,7 @@ public class CameraForegroundService extends Service {
             if (peerConnection == null) {
                 throw new IllegalStateException("WebRTC peer connection could not be created.");
             }
+            Log.i(TAG, "webrtc_peer_created mode=" + mode);
 
             if (videoSource != null) {
                 videoTrack = factory.createVideoTrack("kidguard-video", videoSource);
@@ -1113,6 +1124,7 @@ public class CameraForegroundService extends Service {
             return;
         }
 
+        Log.i(TAG, "offer_received mode=" + mode);
         pendingRemoteOfferSdp = sdp;
         remoteDescriptionSet = false;
         receivedCandidates.clear();
@@ -1128,6 +1140,7 @@ public class CameraForegroundService extends Service {
                 connection.createAnswer(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription answer) {
                         if (stopped) return;
+                        Log.i(TAG, "answer_created mode=" + mode);
                         connection.setLocalDescription(new SdpObserver() {
                             @Override public void onCreateSuccess(SessionDescription description) {}
                             @Override public void onSetSuccess() {
@@ -1183,6 +1196,7 @@ public class CameraForegroundService extends Service {
             update.put("parentUid", parentUid);
             update.put("deviceId", deviceId);
             database.patch(streamPath(), update);
+            Log.i(TAG, "answer_published mode=" + mode);
             pendingRemoteOfferSdp = "";
             lastStreamStatusUpdateAt = now;
         } catch (Exception error) {
@@ -1270,6 +1284,8 @@ public class CameraForegroundService extends Service {
     }
 
     private void fail(String message) {
+        Log.e(TAG, "webrtc_error mode=" + mode + " message=" +
+                (message == null ? "unknown" : message));
         sendStatus("error", message == null ? "Native streaming failed." : message);
         stopStreaming("error", true, true);
     }
@@ -1302,6 +1318,7 @@ public class CameraForegroundService extends Service {
             stopSelf();
             return;
         }
+        Log.i(TAG, "stopped mode=" + mode + " status=" + finalStatus);
         stopped = true;
         starting = false;
         if (shouldClearRestartConfig && isRestartableMode(mode)) {
