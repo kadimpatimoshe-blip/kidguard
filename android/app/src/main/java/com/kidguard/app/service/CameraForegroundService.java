@@ -593,7 +593,7 @@ public class CameraForegroundService extends Service {
             NotificationChannel channel = new NotificationChannel(
                     FALLBACK_CHANNEL_ID,
                     "KidGuard service",
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_MIN
             );
             channel.setSound(null, null);
             channel.enableVibration(false);
@@ -614,7 +614,6 @@ public class CameraForegroundService extends Service {
                 .setContentTitle("KidGuard")
                 .setContentText("Service is stopping")
                 .setOngoing(true)
-                .setSilent(true)
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setCategory(Notification.CATEGORY_SERVICE)
