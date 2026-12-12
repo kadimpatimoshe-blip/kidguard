@@ -396,7 +396,6 @@ public class NativeScreenCapturePlugin extends Plugin {
                 call.reject("Unable to stop the native " + mode + " stream because plugin context is unavailable.");
                 return;
             }
-            CameraForegroundService.clearSavedStreamConfiguration(context, mode);
             boolean stopped = serviceClass == AudioForegroundService.class
                     ? NativeStreamBridge.stopAudioService(context)
                     : NativeStreamBridge.stopCameraService(context);
@@ -404,6 +403,7 @@ public class NativeScreenCapturePlugin extends Plugin {
                 call.reject("Unable to stop the native " + mode + " stream service.");
                 return;
             }
+            CameraForegroundService.clearSavedStreamConfiguration(context, mode);
             call.resolve();
         } catch (Throwable error) {
             Log.e(TAG, "Unable to stop the native " + mode + " stream cleanly.", error);

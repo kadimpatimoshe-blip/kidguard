@@ -229,11 +229,16 @@ public class LocationForegroundService extends Service implements LocationListen
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null) {
-                manager.createNotificationChannel(new NotificationChannel(
+                NotificationChannel channel = new NotificationChannel(
                         CHANNEL_ID,
                         "KidGuard Location",
                         NotificationManager.IMPORTANCE_LOW
-                ));
+                );
+                channel.setSound(null, null);
+                channel.enableVibration(false);
+                channel.setShowBadge(false);
+                channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+                manager.createNotificationChannel(channel);
             }
         }
     }
@@ -244,6 +249,12 @@ public class LocationForegroundService extends Service implements LocationListen
                 .setContentTitle("KidGuard Location Sync")
                 .setContentText("Requesting a current location fix")
                 .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build();
     }
 

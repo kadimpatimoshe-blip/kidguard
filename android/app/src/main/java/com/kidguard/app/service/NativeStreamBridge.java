@@ -37,12 +37,7 @@ public final class NativeStreamBridge {
     public static boolean stopCameraService(Context context) {
         if (context == null) return false;
         try {
-            Context applicationContext = context.getApplicationContext();
-            Intent intent = new Intent(applicationContext, CameraForegroundService.class);
-            intent.setAction(CameraForegroundService.ACTION_STOP);
-            intent.putExtra(CameraForegroundService.EXTRA_MODE, "camera");
-            ContextCompat.startForegroundService(applicationContext, intent);
-            return true;
+            return CameraForegroundService.stopExistingStream(context, "camera");
         } catch (Throwable error) {
             Log.e(TAG, "Unable to request camera service stop.", error);
             return false;
@@ -86,12 +81,7 @@ public final class NativeStreamBridge {
     public static boolean stopAudioService(Context context) {
         if (context == null) return false;
         try {
-            Context applicationContext = context.getApplicationContext();
-            Intent intent = new Intent(applicationContext, AudioForegroundService.class);
-            intent.setAction(CameraForegroundService.ACTION_STOP);
-            intent.putExtra(CameraForegroundService.EXTRA_MODE, "audio");
-            ContextCompat.startForegroundService(applicationContext, intent);
-            return true;
+            return CameraForegroundService.stopExistingStream(context, "audio");
         } catch (Throwable error) {
             Log.e(TAG, "Unable to stop audio service.", error);
             return false;

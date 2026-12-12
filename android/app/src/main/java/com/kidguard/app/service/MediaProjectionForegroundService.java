@@ -563,6 +563,10 @@ public class MediaProjectionForegroundService extends Service {
                 NotificationManager.IMPORTANCE_LOW
         );
         channel.setDescription("Shows when KidGuard screen sharing is active.");
+        channel.setSound(null, null);
+        channel.enableVibration(false);
+        channel.setShowBadge(false);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.createNotificationChannel(channel);
     }
@@ -584,11 +588,16 @@ public class MediaProjectionForegroundService extends Service {
         PendingIntent contentPendingIntent = PendingIntent.getActivity(this, 1, openIntent, openFlags);
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_kidguard)
                 .setContentTitle("Screen sharing is active")
                 .setContentText("KidGuard is sharing this screen. Tap Stop to end.")
                 .setContentIntent(contentPendingIntent)
                 .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .addAction(0, "Stop sharing", stopPendingIntent)
                 .build();

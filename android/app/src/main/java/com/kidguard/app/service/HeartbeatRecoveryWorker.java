@@ -21,7 +21,7 @@ import java.util.concurrent.ExecutionException;
 public class HeartbeatRecoveryWorker extends Worker {
     private static final String TAG = "HeartbeatRecoveryWorker";
     private static final String CHANNEL_ID = "hb_recovery_quiet_v1";
-    private static final int NOTIFICATION_ID = 1043;
+    private static final int NOTIFICATION_ID = 1044;
 
     public HeartbeatRecoveryWorker(Context context, WorkerParameters parameters) {
         super(context, parameters);
@@ -87,6 +87,7 @@ public class HeartbeatRecoveryWorker extends Worker {
             channel.setSound(null, null);
             channel.enableVibration(false);
             channel.setShowBadge(false);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             NotificationManager manager =
                     (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null) manager.createNotificationChannel(channel);
@@ -100,6 +101,7 @@ public class HeartbeatRecoveryWorker extends Worker {
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
