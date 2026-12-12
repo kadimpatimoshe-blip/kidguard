@@ -151,6 +151,23 @@ public class CameraForegroundService extends Service {
         return service != null && service.isActiveFor(streamMode, deviceId);
     }
 
+    public static boolean stopExistingStream(Context context, String streamMode) {
+        if (context == null || !isRestartableMode(streamMode)) return false;
+
+        CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
+        if (service != null) {
+            service.stopStreaming("stopped", true, true);
+            return true;
+        }
+
+        Context appContext = context.getApplicationContext();
+        Class<? extends CameraForegroundService> serviceClass =
+                "audio".equals(streamMode) ? AudioForegroundService.class : CameraForegroundService.class;
+        Intent stopIntent = new Intent(appContext, serviceClass).setAction(ACTION_STOP);
+        appContext.stopService(stopIntent);
+        return true;
+    }
+
     public static boolean maintainActiveStream(String streamMode, String deviceId, String cameraFacing) {
         CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
         if (service == null || !service.isActiveFor(streamMode, deviceId)) return false;
@@ -316,11 +333,16 @@ public class CameraForegroundService extends Service {
 
     @Override
     public synchronized int onStartCommand(Intent intent, int flags, int startId) {
+        foregroundStartFailed = false;
         if (stopped || mode == null) {
             mode = this instanceof AudioForegroundService ? "audio" : "camera";
         }
         String action = intent == null ? ACTION_RESTORE : intent.getAction();
         boolean restoring = ACTION_RESTORE.equals(action);
+        hasAudioPermission = restoring || intent == null ||
+                intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true);
+        boolean foregroundPromoted = startForegroundSafe();
+
         if (ACTION_STOP.equals(action)) {
             stopStreaming("stopped", true, true);
             return START_NOT_STICKY;
@@ -351,9 +373,11 @@ public class CameraForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
-        hasAudioPermission = restoring || intent == null ||
-                intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true);
-        if (!startForegroundSafe()) return START_NOT_STICKY;
+        if (!foregroundPromoted) {
+            sendStatus("error", "Unable to start a safe foreground notification.");
+            stopStreaming("error", false, false);
+            return START_NOT_STICKY;
+        }
 
         ensureSignalingExecutor();
 
@@ -568,24 +592,23 @@ public class CameraForegroundService extends Service {
         } catch (SecurityException error) {
             Log.e(TAG, "Camera or microphone foreground-service promotion was denied.", error);
             foregroundStartFailed = true;
-            promoteSafeFallbackAndStop();
+            promoteSafeFallback();
             return false;
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to promote the stream service immediately.", error);
             foregroundStartFailed = true;
-            promoteSafeFallbackAndStop();
+            promoteSafeFallback();
             return false;
         }
     }
 
-    private void promoteSafeFallbackAndStop() {
+    private void promoteSafeFallback() {
         try {
             startFallbackForeground();
         } catch (RuntimeException fallbackError) {
             Log.e(TAG, "Unable to promote the fallback foreground notification.", fallbackError);
         }
         releaseWakeLock();
-        stopSelf();
     }
 
     private void startFallbackForeground() {
