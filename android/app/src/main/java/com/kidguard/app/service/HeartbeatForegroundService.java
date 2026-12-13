@@ -95,6 +95,13 @@ public class HeartbeatForegroundService extends Service {
             stopService("recovery is disabled", false);
             return START_STICKY;
         }
+
+        if (isRecoveryPaused(this)) {
+            Log.i(TAG, "Heartbeat recovery is currently paused; stopping service.");
+            stopAfterForegroundStartFailure();
+            return START_STICKY;
+        }
+
         if (intent != null) {
             applyIntentExtras(intent);
         } else {
@@ -103,7 +110,7 @@ public class HeartbeatForegroundService extends Service {
         if (!startForegroundSafe(notification())) {
             return START_STICKY;
         }
-        HeartbeatFirebaseMessagingService.registerCachedToken(this);
+        HeartbeatFirebaseMessagingService.registerCachedToken(getApplicationContext());
 
         boolean validDeviceId = isValidDeviceId(getDeviceId(this));
         boolean validUid = isValidUid(getUid(this));
@@ -170,13 +177,30 @@ public class HeartbeatForegroundService extends Service {
                 startForeground(NOTIFICATION_ID, notification);
             }
             return true;
-        } catch (RuntimeException error) {
-            Log.w(TAG, "Unable to promote heartbeat service to foreground; preserving recovery state.", error);
-            stopAfterForegroundStartFailure();
-            if (isRecoveryEnabled(this) && hasValidRecoverySession(this)) {
-                HeartbeatWorkScheduler.ensureScheduled(this);
+        } catch (RuntimeException firstError) {
+            Log.w(TAG, "First startForeground attempt failed; retrying once.", firstError);
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    );
+                } else {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
+                return true;
+            } catch (RuntimeException secondError) {
+                Log.w(TAG, "Unable to promote heartbeat service to foreground; scheduling recovery.", secondError);
+                stopAfterForegroundStartFailure();
+                Context appCtx = getApplicationContext();
+                if (isRecoveryEnabled(appCtx) &&
+                        !isRecoveryPaused(appCtx) &&
+                        hasValidRecoverySession(appCtx)) {
+                    HeartbeatWorkScheduler.ensureScheduled(appCtx);
+                }
+                return false;
             }
-            return false;
         }
     }
 
@@ -873,6 +897,12 @@ public class HeartbeatForegroundService extends Service {
         handler.removeCallbacks(heartbeatLoop);
         database = null;
         stopForegroundAndSelf(startId);
+        Context appCtx = getApplicationContext();
+        if (isRecoveryEnabled(appCtx) &&
+                !isRecoveryPaused(appCtx) &&
+                hasValidRecoverySession(appCtx)) {
+            HeartbeatWorkScheduler.ensureScheduled(appCtx);
+        }
     }
 
     @Override
