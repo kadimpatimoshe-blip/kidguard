@@ -111,6 +111,10 @@ public class CameraForegroundService extends Service {
     private static final ConcurrentHashMap<String, String> ACTIVE_STREAMS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, CameraForegroundService> ACTIVE_SERVICE_INSTANCES =
             new ConcurrentHashMap<>();
+        private static volatile Intent pendingCameraStartIntent;
+        private static volatile Intent pendingAudioStartIntent;
+    private static volatile boolean pendingCameraRecovery;
+    private static volatile boolean pendingAudioRecovery;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Set<String> receivedCandidates = new HashSet<>();
@@ -227,6 +231,8 @@ public class CameraForegroundService extends Service {
             return true;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
+            if ("audio".equals(streamMode)) pendingAudioRecovery = true;
+            else pendingCameraRecovery = true;
             Log.i(TAG, "Deferring " + streamMode + " recovery until the app is visible.");
             return true;
         }
@@ -245,6 +251,70 @@ public class CameraForegroundService extends Service {
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to restart the saved " + streamMode + " stream.", error);
             return false;
+        }
+    }
+
+    public static void onAppBecameVisible(Context context) {
+        if (context == null || !isAppVisible()) return;
+        Intent cameraStartIntent = pendingCameraStartIntent;
+        if (cameraStartIntent != null) {
+            pendingCameraStartIntent = null;
+            pendingCameraRecovery = false;
+            startPendingStream(context, "camera", cameraStartIntent);
+        } else if (pendingCameraRecovery) {
+            pendingCameraRecovery = false;
+            restartSavedStream(context.getApplicationContext(), "camera");
+        }
+        Intent audioStartIntent = pendingAudioStartIntent;
+        if (audioStartIntent != null) {
+            pendingAudioStartIntent = null;
+            pendingAudioRecovery = false;
+            startPendingStream(context, "audio", audioStartIntent);
+        } else if (pendingAudioRecovery) {
+            pendingAudioRecovery = false;
+            restartSavedStream(context.getApplicationContext(), "audio");
+        }
+    }
+
+    public static void queuePendingStart(
+            Context context,
+            String streamMode,
+            String deviceId,
+            String cameraFacing,
+            String iceServers
+    ) {
+        if (context == null || !isRestartableMode(streamMode) ||
+                deviceId == null || deviceId.trim().isEmpty()) return;
+
+        Context appContext = context.getApplicationContext();
+        Class<? extends CameraForegroundService> serviceClass =
+                "audio".equals(streamMode) ? AudioForegroundService.class : CameraForegroundService.class;
+        Intent startIntent = new Intent(appContext, serviceClass)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_DEVICE_ID, deviceId)
+                .putExtra(EXTRA_UID, HeartbeatForegroundService.getUid(appContext))
+                .putExtra(EXTRA_PARENT_UID, HeartbeatForegroundService.getParentUid(appContext))
+                .putExtra(EXTRA_REFRESH_TOKEN, HeartbeatForegroundService.getRefreshToken(appContext))
+                .putExtra(EXTRA_API_KEY, HeartbeatForegroundService.getApiKey(appContext))
+                .putExtra(EXTRA_DATABASE_URL, HeartbeatForegroundService.getDatabaseURL(appContext))
+                .putExtra(EXTRA_MODE, streamMode)
+                .putExtra(EXTRA_ICE_SERVERS, iceServers);
+        if (cameraFacing != null && !cameraFacing.trim().isEmpty()) {
+            startIntent.putExtra(EXTRA_CAMERA_FACING, cameraFacing.trim());
+        }
+
+        if ("audio".equals(streamMode)) {
+            pendingAudioStartIntent = startIntent;
+        } else {
+            pendingCameraStartIntent = startIntent;
+        }
+    }
+
+    private static void startPendingStream(Context context, String streamMode, Intent startIntent) {
+        try {
+            ContextCompat.startForegroundService(context.getApplicationContext(), startIntent);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to start the queued " + streamMode + " stream.", error);
         }
     }
 
