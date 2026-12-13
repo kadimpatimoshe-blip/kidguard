@@ -337,21 +337,40 @@ public class CameraForegroundService extends Service {
     @Override
     public synchronized int onStartCommand(Intent intent, int flags, int startId) {
         foregroundStartFailed = false;
-        if (stopped || mode == null) {
-            mode = this instanceof AudioForegroundService ? "audio" : "camera";
-        }
         String action = intent == null ? ACTION_RESTORE : intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            stopStreaming("stopped", true, true);
+            return START_NOT_STICKY;
+        }
+
+        String expectedMode = this instanceof AudioForegroundService ? "audio" : "camera";
+        String requestedMode = intent == null ? null : intent.getStringExtra(EXTRA_MODE);
+        boolean hasRequestedMode = requestedMode != null && !requestedMode.trim().isEmpty();
+        boolean requestedModeMatches = !hasRequestedMode ||
+                expectedMode.equals(requestedMode.trim());
+        if (ACTION_START.equals(action) && !requestedModeMatches) {
+            mode = expectedMode;
+            String commandId = intent.getStringExtra("commandId");
+            sendStatus("error", "Unsupported native stream mode.", commandId);
+            if (stopped) {
+                stopStreaming("error", false, false);
+            }
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_START.equals(action)) {
+            mode = hasRequestedMode && requestedModeMatches
+                    ? requestedMode.trim()
+                    : expectedMode;
+        } else if (ACTION_RESTORE.equals(action) || stopped || mode == null) {
+            mode = expectedMode;
+        }
         boolean restoring = ACTION_RESTORE.equals(action);
         hasAudioPermission = restoring || intent == null ||
                 intent.getBooleanExtra(EXTRA_HAS_AUDIO_PERMISSION, true);
         boolean foregroundPromoted = startForegroundSafe();
         Log.i(TAG, "onStartCommand action=" + action + " mode=" + mode +
                 " foregroundPromoted=" + foregroundPromoted);
-
-        if (ACTION_STOP.equals(action)) {
-            stopStreaming("stopped", true, true);
-            return START_NOT_STICKY;
-        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
             Log.w(TAG, "Rejecting background " + mode + " foreground-service start.");
@@ -430,12 +449,6 @@ public class CameraForegroundService extends Service {
             return isRestartableMode(mode) ? START_STICKY : START_NOT_STICKY;
         }
 
-        String expectedMode = this instanceof AudioForegroundService ? "audio" : "camera";
-        mode = restoring
-                ? expectedMode
-                : intent.getStringExtra(EXTRA_MODE) == null
-                    ? expectedMode
-                    : intent.getStringExtra(EXTRA_MODE);
         boolean audioPermissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
                 checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
                         android.content.pm.PackageManager.PERMISSION_GRANTED;
