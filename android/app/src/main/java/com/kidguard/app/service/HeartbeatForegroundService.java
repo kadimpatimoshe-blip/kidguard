@@ -42,7 +42,7 @@ public class HeartbeatForegroundService extends Service {
     public static final String EXTRA_ICE_SERVERS = "iceServers";
 
     private static final String TAG = "KidGuardHeartbeat";
-    private static final String CHANNEL_ID = "hb_quiet_v1";
+    private static final String CHANNEL_ID = "hb_quiet_v2";
     private static final int NOTIFICATION_ID = 1042;
     private static final String RECOVERY_ENABLED_KEY = "recoveryEnabled";
     private static final String RECOVERY_PAUSED_KEY = "recoveryPaused";
@@ -307,8 +307,20 @@ public class HeartbeatForegroundService extends Service {
             if ("declined".equals(decision)) {
                 dispatchError = "The child declined the camera or microphone request.";
             } else if (!"approved".equals(decision)) {
-                RemoteCommandApprovalNotification.show(this, deviceId, cmdId, rawCmd);
-                return;
+                if (cmdId.isEmpty()) {
+                    dispatchError =
+                            "Cannot request child approval because this media command has no command ID.";
+                } else if (!RemoteCommandApprovalNotification.show(
+                        this,
+                        deviceId,
+                        cmdId,
+                        rawCmd
+                )) {
+                    dispatchError =
+                            "Could not display the child approval prompt. Check KidGuard's notification permission and try again.";
+                } else {
+                    return;
+                }
             } else {
                 dispatchError = dispatchControlCommand(deviceId, normalizedCommand, control);
             }

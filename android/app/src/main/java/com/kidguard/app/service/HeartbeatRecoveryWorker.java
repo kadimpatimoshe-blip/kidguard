@@ -20,7 +20,7 @@ import java.util.concurrent.ExecutionException;
 
 public class HeartbeatRecoveryWorker extends Worker {
     private static final String TAG = "HeartbeatRecoveryWorker";
-    private static final String CHANNEL_ID = "hb_recovery_quiet_v1";
+    private static final String CHANNEL_ID = "hb_recovery_quiet_v2";
     private static final int NOTIFICATION_ID = 1044;
 
     public HeartbeatRecoveryWorker(Context context, WorkerParameters parameters) {

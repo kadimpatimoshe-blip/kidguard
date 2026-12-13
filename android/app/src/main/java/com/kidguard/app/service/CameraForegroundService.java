@@ -95,7 +95,7 @@ public class CameraForegroundService extends Service {
     public static final String EXTRA_RESULT_DATA = "resultData";
 
     private static final String TAG = "KidGuardCameraService";
-    private static final String CHANNEL_ID = "remote_command_requests_quiet";
+    private static final String CHANNEL_ID = "camera_stream_quiet_v2";
     private static final String FALLBACK_CHANNEL_ID = "kidguard_foreground_fallback";
     private static final int CAMERA_NOTIFICATION_ID = 4103;
     private static final int AUDIO_NOTIFICATION_ID = 4104;
@@ -1408,7 +1408,7 @@ public class CameraForegroundService extends Service {
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, "Parent access requests", NotificationManager.IMPORTANCE_LOW);
+                CHANNEL_ID, "KidGuard active streams", NotificationManager.IMPORTANCE_LOW);
         channel.setDescription("Quiet notifications for active streams.");
         channel.setSound(null, null);
         channel.enableVibration(false);
