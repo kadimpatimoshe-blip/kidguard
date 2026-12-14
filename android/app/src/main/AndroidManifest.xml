@@ -143,20 +143,6 @@
             android:stopWithTask="false"
             android:foregroundServiceType="microphone|dataSync" />
 
-        <!-- Heartbeat & Recovery Service -->
-        <service
-            android:name=".service.HeartbeatForegroundService"
-            android:enabled="true"
-            android:exported="false"
-            android:directBootAware="true"
-            android:stopWithTask="false"
-            android:foregroundServiceType="dataSync" />
-
-        <service
-            android:name="androidx.work.impl.foreground.SystemForegroundService"
-            android:foregroundServiceType="dataSync"
-            tools:node="merge" />
-
         <!-- Notification Listener Service for Incoming Alerts -->
         <service
             android:name=".service.KidGuardNotifListener"

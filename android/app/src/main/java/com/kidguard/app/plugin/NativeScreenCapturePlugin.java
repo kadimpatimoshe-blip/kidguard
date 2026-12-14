@@ -458,40 +458,33 @@ public class NativeScreenCapturePlugin extends Plugin {
 
         Context context = getContext();
         if (context == null) {
-            call.reject("Unable to start the device heartbeat service because plugin context is unavailable.");
+            call.reject("Unable to schedule the device heartbeat sync because plugin context is unavailable.");
             return;
         }
 
-        Intent serviceIntent = new Intent(context, HeartbeatForegroundService.class);
-        serviceIntent.setAction(HeartbeatForegroundService.ACTION_START);
-        putStringExtra(call, serviceIntent, HeartbeatForegroundService.EXTRA_CODE, "pairingCode");
-        serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_DEVICE_ID, deviceId.trim());
-        serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_UID, uid.trim());
         String parentUid = call.getString("parentUid");
-        serviceIntent.putExtra(
-                HeartbeatForegroundService.EXTRA_PARENT_UID,
-                parentUid == null ? "" : parentUid.trim()
-        );
-        serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_TOKEN, idToken);
-        serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_REFRESH_TOKEN, refreshToken);
-        serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_API_KEY, apiKey);
-        serviceIntent.putExtra(HeartbeatForegroundService.EXTRA_DATABASE_URL, databaseURL);
-        putStringExtra(call, serviceIntent, HeartbeatForegroundService.EXTRA_ICE_SERVERS, "iceServers");
         try {
-            HeartbeatForegroundService.resumeRecovery(context);
             HeartbeatForegroundService.setRecoveryEnabled(context, true);
+            HeartbeatForegroundService.saveCode(context, call.getString("pairingCode"));
+            HeartbeatForegroundService.saveDeviceId(context, deviceId);
+            HeartbeatForegroundService.saveUid(context, uid);
+            HeartbeatForegroundService.saveParentUid(
+                    context,
+                    parentUid == null ? "" : parentUid.trim()
+            );
+            HeartbeatForegroundService.saveToken(context, idToken);
+            HeartbeatForegroundService.saveRefreshToken(context, refreshToken);
+            HeartbeatForegroundService.saveApiKey(context, apiKey);
+            HeartbeatForegroundService.saveDatabaseURL(context, databaseURL);
+            HeartbeatForegroundService.saveIceServers(context, call.getString("iceServers"));
             HeartbeatFirebaseMessagingService.registerCurrentToken(context);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(context, serviceIntent);
-            } else {
-                context.startService(serviceIntent);
-            }
-            HeartbeatWorkScheduler.cancel(context);
+            HeartbeatForegroundService.resumeRecovery(context);
+            HeartbeatWorkScheduler.ensureScheduled(context);
             call.resolve();
         } catch (RuntimeException error) {
-            Log.w(TAG, "Heartbeat foreground service start failed; preserving recovery state.", error);
+            Log.w(TAG, "Heartbeat one-shot work could not be scheduled.", error);
             HeartbeatWorkScheduler.ensureScheduled(context);
-            call.reject("Unable to start the device heartbeat service: " + error.getMessage(), error);
+            call.reject("Unable to schedule the device heartbeat sync: " + error.getMessage(), error);
         }
     }
 
@@ -532,8 +525,6 @@ public class NativeScreenCapturePlugin extends Plugin {
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to stop the media projection service.", error);
         }
-        requestStopService(context, HeartbeatForegroundService.class, HeartbeatForegroundService.ACTION_STOP);
-
         Context storageContext = null;
         try {
             storageContext = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N

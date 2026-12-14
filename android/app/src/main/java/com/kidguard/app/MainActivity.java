@@ -5,7 +5,6 @@ import android.os.Bundle;
 
 import com.getcapacitor.BridgeActivity;
 import com.kidguard.app.plugin.NativeScreenCapturePlugin;
-import com.kidguard.app.receiver.BootCompletedReceiver;
 import com.kidguard.app.service.CameraForegroundService;
 import com.kidguard.app.service.CrashReporter;
 import com.kidguard.app.service.HeartbeatFirebaseMessagingService;
@@ -25,11 +24,13 @@ public class MainActivity extends BridgeActivity {
     super.onResume();
     Context context = getApplicationContext();
     HeartbeatForegroundService.resumeRecovery(context);
-    HeartbeatWorkScheduler.cancel(context);
+    if (HeartbeatForegroundService.isRecoveryEnabled(context) &&
+        HeartbeatForegroundService.hasValidRecoverySession(context)) {
+      HeartbeatWorkScheduler.ensureScheduled(context);
+    } else {
+      HeartbeatWorkScheduler.cancel(context);
+    }
     HeartbeatFirebaseMessagingService.registerCurrentToken(context);
     CameraForegroundService.onAppBecameVisible(context);
-    if (HeartbeatForegroundService.hasRemoteCommandDecision(context)) {
-      BootCompletedReceiver.startHeartbeatService(context, "remote-command-approval");
-    }
   }
 }

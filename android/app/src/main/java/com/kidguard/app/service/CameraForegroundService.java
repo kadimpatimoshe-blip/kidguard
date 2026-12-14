@@ -26,7 +26,6 @@ import androidx.core.content.ContextCompat;
 
 import com.kidguard.app.MainActivity;
 import com.kidguard.app.R;
-import com.kidguard.app.receiver.BootCompletedReceiver;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -444,7 +443,6 @@ public class CameraForegroundService extends Service {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
             Log.w(TAG, "Rejecting background " + mode + " foreground-service start.");
-            BootCompletedReceiver.startHeartbeatService(this, "camera-background-rejected");
             HeartbeatWorkScheduler.ensureScheduled(this);
             String commandId = intent == null ? null : intent.getStringExtra("commandId");
             sendStatus(
@@ -1550,9 +1548,6 @@ public class CameraForegroundService extends Service {
             if (HeartbeatForegroundService.isRecoveryEnabled(this) &&
                     !HeartbeatForegroundService.isRecoveryPaused(this) &&
                     HeartbeatForegroundService.hasValidRecoverySession(this)) {
-                if (!HeartbeatForegroundService.isRunning()) {
-                    BootCompletedReceiver.startHeartbeatService(this, "task-removed");
-                }
                 HeartbeatWorkScheduler.ensureScheduled(this);
             }
         }

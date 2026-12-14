@@ -10,7 +10,6 @@ import androidx.core.content.ContextCompat;
 
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
-import com.kidguard.app.receiver.BootCompletedReceiver;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -64,10 +63,9 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
             }
         }
 
-        if (!BootCompletedReceiver.startHeartbeatService(this, "fcm-wake")) {
-            Log.w(TAG, "Heartbeat wake was not started for commandId=" + commandId + ".");
+        if (!HeartbeatWorkScheduler.enqueueWake(this, commandId)) {
+            Log.w(TAG, "Heartbeat one-shot work was not queued for commandId=" + commandId + ".");
         }
-        HeartbeatForegroundService.runOneShotSync(getApplicationContext());
     }
 
     public static void registerCurrentToken(Context context) {
@@ -80,11 +78,6 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
         } catch (RuntimeException error) {
             Log.w(TAG, "Firebase Messaging is not configured for this Android app.", error);
         }
-    }
-
-    public static void registerCachedToken(Context context) {
-        if (context == null) return;
-        registerToken(context, HeartbeatForegroundService.getFcmToken(context));
     }
 
     private static void registerToken(Context context, String token) {

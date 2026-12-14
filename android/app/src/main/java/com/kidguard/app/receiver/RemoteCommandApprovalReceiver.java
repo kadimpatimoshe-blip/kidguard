@@ -8,6 +8,7 @@ import android.util.Log;
 
 import com.kidguard.app.MainActivity;
 import com.kidguard.app.service.HeartbeatForegroundService;
+import com.kidguard.app.service.HeartbeatWorkScheduler;
 import com.kidguard.app.service.RemoteCommandApprovalNotification;
 
 public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
@@ -43,6 +44,9 @@ public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
         }
 
         HeartbeatForegroundService.resumeRecovery(context);
+        if (!HeartbeatWorkScheduler.enqueueWake(context, commandId)) {
+            Log.e(TAG, "Could not queue recovery for remote command " + commandId + ".");
+        }
         if (RemoteCommandApprovalNotification.ACTION_APPROVE.equals(action)) {
             Intent launchIntent = new Intent(context, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
