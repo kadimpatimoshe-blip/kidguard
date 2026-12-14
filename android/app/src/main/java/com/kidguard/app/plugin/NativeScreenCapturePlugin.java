@@ -26,6 +26,7 @@ import com.getcapacitor.PermissionState;
 import com.kidguard.app.service.CameraForegroundService;
 import com.kidguard.app.service.AudioForegroundService;
 import com.kidguard.app.service.HeartbeatFirebaseMessagingService;
+import com.kidguard.app.service.HeartbeatForegroundService;
 import com.kidguard.app.service.HeartbeatRecoveryManager;
 import com.kidguard.app.service.HeartbeatWorkScheduler;
 import com.kidguard.app.service.MediaProjectionForegroundService;
@@ -477,14 +478,20 @@ public class NativeScreenCapturePlugin extends Plugin {
             HeartbeatRecoveryManager.saveApiKey(context, apiKey);
             HeartbeatRecoveryManager.saveDatabaseURL(context, databaseURL);
             HeartbeatRecoveryManager.saveIceServers(context, call.getString("iceServers"));
+            if (!HeartbeatRecoveryManager.hasValidRecoverySession(context) ||
+                    HeartbeatRecoveryManager.getApiKey(context).isEmpty()) {
+                throw new IllegalStateException("Heartbeat credentials could not be securely stored.");
+            }
             HeartbeatFirebaseMessagingService.registerCurrentToken(context);
             HeartbeatRecoveryManager.resumeRecovery(context);
             HeartbeatWorkScheduler.ensureScheduled(context);
+            HeartbeatForegroundService.start(context);
             call.resolve();
         } catch (RuntimeException error) {
-            Log.w(TAG, "Heartbeat one-shot work could not be scheduled.", error);
-            HeartbeatWorkScheduler.ensureScheduled(context);
-            call.reject("Unable to schedule the device heartbeat sync: " + error.getMessage(), error);
+            Log.w(TAG, "Heartbeat configuration could not be persisted or started.", error);
+            HeartbeatRecoveryManager.setRecoveryEnabled(context, false);
+            HeartbeatWorkScheduler.cancel(context);
+            call.reject("Unable to persist or start the device heartbeat: " + error.getMessage(), error);
         }
     }
 
@@ -518,36 +525,13 @@ public class NativeScreenCapturePlugin extends Plugin {
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to clear saved camera stream configurations.", error);
         }
+        HeartbeatForegroundService.stop(context);
         requestStopService(context, CameraForegroundService.class, CameraForegroundService.ACTION_STOP);
         requestStopService(context, AudioForegroundService.class, CameraForegroundService.ACTION_STOP);
         try {
             context.stopService(new Intent(context, MediaProjectionForegroundService.class));
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to stop the media projection service.", error);
-        }
-        Context storageContext = null;
-        try {
-            storageContext = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-                ? context.createDeviceProtectedStorageContext()
-                : context;
-        } catch (RuntimeException error) {
-            Log.e(TAG, "Unable to access device-protected heartbeat storage.", error);
-        }
-        if (storageContext == null) {
-            Log.w(TAG, "Unable to clear heartbeat recovery data because storage context is unavailable.");
-            return;
-        }
-        try {
-            storageContext.getSharedPreferences("hb", Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean("recoveryEnabled", false)
-                .remove("t")
-                .remove("rt")
-                .remove("uid")
-                .remove("iceServers")
-                .commit();
-        } catch (RuntimeException error) {
-            Log.e(TAG, "Unable to clear saved heartbeat recovery data.", error);
         }
     }
 

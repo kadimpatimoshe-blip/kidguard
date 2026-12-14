@@ -8,6 +8,7 @@ import com.kidguard.app.plugin.NativeScreenCapturePlugin;
 import com.kidguard.app.service.CameraForegroundService;
 import com.kidguard.app.service.CrashReporter;
 import com.kidguard.app.service.HeartbeatFirebaseMessagingService;
+import com.kidguard.app.service.HeartbeatForegroundService;
 import com.kidguard.app.service.HeartbeatRecoveryManager;
 import com.kidguard.app.service.HeartbeatWorkScheduler;
 
@@ -27,6 +28,7 @@ public class MainActivity extends BridgeActivity {
     if (HeartbeatRecoveryManager.isRecoveryEnabled(context) &&
         HeartbeatRecoveryManager.hasValidRecoverySession(context)) {
       HeartbeatWorkScheduler.ensureScheduled(context);
+      HeartbeatForegroundService.start(context);
     } else {
       HeartbeatWorkScheduler.cancel(context);
     }

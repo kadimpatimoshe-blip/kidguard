@@ -28,9 +28,9 @@ final class FirebaseRtdbRestClient {
     private final int maxAttempts;
     private final int connectionTimeoutMs;
     private final int readTimeoutMs;
-    private String refreshToken;
-    private String idToken;
-    private long idTokenExpiresAt;
+    private volatile String refreshToken;
+    private volatile String idToken;
+    private volatile long idTokenExpiresAt;
 
     FirebaseRtdbRestClient(String apiKey, String databaseUrl, String refreshToken, String expectedUid) {
         this(
@@ -74,7 +74,7 @@ final class FirebaseRtdbRestClient {
         this.readTimeoutMs = readTimeoutMs;
     }
 
-    synchronized void clearCredentials() {
+    void clearCredentials() {
         refreshToken = "";
         idToken = null;
         idTokenExpiresAt = 0;

@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.net.URL;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class HeartbeatRecoveryManager {
     private static final String TAG = "KidGuardHeartbeat";
@@ -28,6 +29,11 @@ public final class HeartbeatRecoveryManager {
     private static final String DB_URL =
             "https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app";
     private static final AtomicBoolean syncInProgress = new AtomicBoolean();
+    private static final AtomicLong sessionGeneration = new AtomicLong();
+    private static FirebaseRtdbRestClient cachedClient;
+    private static String cachedApiKey;
+    private static String cachedDatabaseUrl;
+    private static String cachedUid;
 
     private HeartbeatRecoveryManager() {}
 
@@ -48,10 +54,11 @@ public final class HeartbeatRecoveryManager {
             Log.i(TAG, "One-shot heartbeat sync is already running.");
             return false;
         }
+        long syncGeneration = sessionGeneration.get();
         try {
             final FirebaseRtdbRestClient client;
             try {
-                client = new FirebaseRtdbRestClient(
+                client = getClient(
                         getApiKey(appContext),
                         getDatabaseURL(appContext),
                         refreshToken,
@@ -65,13 +72,16 @@ public final class HeartbeatRecoveryManager {
             try {
                 JSONObject heartbeat = heartbeatPayload(System.currentTimeMillis());
                 client.patch("devices/" + deviceId, heartbeat);
+                if (!isCurrentSession(appContext, syncGeneration)) return true;
                 String parentUid = getParentUid(appContext);
                 if (!parentUid.isEmpty()) {
                     client.patch("parents/" + parentUid + "/children/" + deviceId, heartbeat);
                 }
+                if (!isCurrentSession(appContext, syncGeneration)) return true;
                 pollControlCommands(appContext, client, deviceId, expectedCommandId);
                 String rotatedRefreshToken = client.getRefreshToken();
-                if (!rotatedRefreshToken.isEmpty()) {
+                if (!rotatedRefreshToken.isEmpty() &&
+                        isCurrentSession(appContext, syncGeneration)) {
                     saveRefreshToken(appContext, rotatedRefreshToken);
                 }
                 Log.i(TAG, "One-shot RTDB heartbeat sync succeeded.");
@@ -459,31 +469,65 @@ public final class HeartbeatRecoveryManager {
         return storageContext.getSharedPreferences("hb", Context.MODE_PRIVATE);
     }
 
+    private static boolean isCurrentSession(Context context, long generation) {
+        return generation == sessionGeneration.get() &&
+                isRecoveryEnabled(context) &&
+                !isRecoveryPaused(context);
+    }
+
+    private static void saveSecureString(Context context, String key, String value) {
+        if (context == null || value == null) return;
+        HeartbeatSecurePreferences.putString(preferences(context), key, value.trim());
+    }
+
+    private static String getSecureString(Context context, String key, String defaultValue) {
+        if (context == null) return defaultValue;
+        String value = HeartbeatSecurePreferences.getString(preferences(context), key, defaultValue);
+        return value != null ? value.trim() : defaultValue;
+    }
+
+    private static synchronized FirebaseRtdbRestClient getClient(
+            String apiKey,
+            String databaseUrl,
+            String refreshToken,
+            String uid
+    ) {
+        if (cachedClient == null ||
+                !apiKey.equals(cachedApiKey) ||
+                !databaseUrl.equals(cachedDatabaseUrl) ||
+                !uid.equals(cachedUid) ||
+                !refreshToken.equals(cachedClient.getRefreshToken())) {
+            if (cachedClient != null) cachedClient.clearCredentials();
+            cachedClient = new FirebaseRtdbRestClient(apiKey, databaseUrl, refreshToken, uid);
+            cachedApiKey = apiKey;
+            cachedDatabaseUrl = databaseUrl;
+            cachedUid = uid;
+        }
+        return cachedClient;
+    }
+
     public static void saveCode(Context context, String code) {
-        if (context == null || code == null) return;
-        preferences(context).edit().putString("c", code.trim()).apply();
+        saveSecureString(context, "c", code);
     }
 
     public static String getCode(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString("c", "");
-        return value != null ? value.trim() : "";
+        return getSecureString(context, "c", "");
     }
 
     public static void saveDeviceId(Context context, String deviceId) {
         if (context == null || deviceId == null) return;
-        preferences(context).edit().putString("deviceId", deviceId.trim().toUpperCase(Locale.US)).apply();
+        saveSecureString(context, "deviceId", deviceId.toUpperCase(Locale.US));
     }
 
     public static String getDeviceId(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString("deviceId", "");
-        return value != null ? value.trim().toUpperCase(Locale.US) : "";
+        return getSecureString(context, "deviceId", "").toUpperCase(Locale.US);
     }
 
     public static void setRecoveryEnabled(Context context, boolean enabled) {
         if (context == null) return;
-        preferences(context).edit().putBoolean(RECOVERY_ENABLED_KEY, enabled).commit();
+        if (!preferences(context).edit().putBoolean(RECOVERY_ENABLED_KEY, enabled).commit()) {
+            Log.e(TAG, "Unable to persist the heartbeat recovery state.");
+        }
     }
 
     public static boolean isRecoveryEnabled(Context context) {
@@ -512,13 +556,11 @@ public final class HeartbeatRecoveryManager {
 
     public static void saveFcmToken(Context context, String token) {
         if (context == null || token == null || token.trim().isEmpty()) return;
-        preferences(context).edit().putString(FCM_TOKEN_KEY, token.trim()).apply();
+        saveSecureString(context, FCM_TOKEN_KEY, token);
     }
 
     public static String getFcmToken(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString(FCM_TOKEN_KEY, "");
-        return value != null ? value.trim() : "";
+        return getSecureString(context, FCM_TOKEN_KEY, "");
     }
 
     public static void setRemoteCommandDecision(
@@ -567,68 +609,53 @@ public final class HeartbeatRecoveryManager {
     }
 
     public static void saveUid(Context context, String uid) {
-        if (context == null || uid == null) return;
-        preferences(context).edit().putString("uid", uid.trim()).apply();
+        saveSecureString(context, "uid", uid);
     }
 
     public static String getUid(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString("uid", "");
-        return value != null ? value.trim() : "";
+        return getSecureString(context, "uid", "");
     }
 
     public static void saveParentUid(Context context, String parentUid) {
-        if (context == null || parentUid == null) return;
-        preferences(context).edit().putString("parentUid", parentUid.trim()).apply();
+        saveSecureString(context, "parentUid", parentUid);
     }
 
     public static String getParentUid(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString("parentUid", "");
-        return value != null ? value.trim() : "";
+        return getSecureString(context, "parentUid", "");
     }
 
     public static void saveToken(Context context, String token) {
-        if (context == null || token == null) return;
-        preferences(context).edit().putString("t", token.trim()).apply();
+        saveSecureString(context, "t", token);
     }
 
     public static String getToken(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString("t", "");
-        return value != null ? value.trim() : "";
+        return getSecureString(context, "t", "");
     }
 
     public static void saveRefreshToken(Context context, String refreshToken) {
-        if (context == null || refreshToken == null) return;
-        preferences(context).edit().putString("rt", refreshToken.trim()).apply();
+        if (context == null || refreshToken == null || !isRecoveryEnabled(context)) return;
+        saveSecureString(context, "rt", refreshToken);
     }
 
     public static String getRefreshToken(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString("rt", "");
-        return value != null ? value.trim() : "";
+        return getSecureString(context, "rt", "");
     }
 
     public static void saveApiKey(Context context, String apiKey) {
-        if (context == null || apiKey == null) return;
-        preferences(context).edit().putString("ak", apiKey.trim()).apply();
+        saveSecureString(context, "ak", apiKey);
     }
 
     public static String getApiKey(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString("ak", "");
-        return value != null ? value.trim() : "";
+        return getSecureString(context, "ak", "");
     }
 
     public static void saveDatabaseURL(Context context, String databaseURL) {
-        if (context == null || databaseURL == null) return;
-        preferences(context).edit().putString("dbUrl", databaseURL.trim()).apply();
+        saveSecureString(context, "dbUrl", databaseURL);
     }
 
     public static String getDatabaseURL(Context context) {
         if (context == null) return DB_URL;
-        String value = preferences(context).getString("dbUrl", DB_URL);
+        String value = getSecureString(context, "dbUrl", DB_URL);
         if (value == null || value.trim().isEmpty()) return DB_URL;
 
         String databaseURL = value.trim();
@@ -640,14 +667,43 @@ public final class HeartbeatRecoveryManager {
     }
 
     public static void saveIceServers(Context context, String iceServers) {
-        if (context == null || iceServers == null) return;
-        preferences(context).edit().putString("iceServers", iceServers.trim()).apply();
+        saveSecureString(context, "iceServers", iceServers);
     }
 
     public static String getIceServers(Context context) {
-        if (context == null) return "";
-        String value = preferences(context).getString("iceServers", "");
-        return value != null ? value.trim() : "";
+        return getSecureString(context, "iceServers", "");
+    }
+
+    public static void clearSessionCredentials(Context context) {
+        if (context == null) return;
+        sessionGeneration.incrementAndGet();
+        SharedPreferences.Editor editor = preferences(context).edit()
+                .putBoolean(RECOVERY_ENABLED_KEY, false)
+                .remove(RECOVERY_PAUSED_KEY);
+        HeartbeatSecurePreferences.remove(
+                editor,
+                "c",
+                "deviceId",
+                "uid",
+                "parentUid",
+                "t",
+                "rt",
+                "ak",
+                "dbUrl",
+                "iceServers",
+                FCM_TOKEN_KEY,
+                REMOTE_COMMAND_DECISION_ID_KEY,
+                REMOTE_COMMAND_DECISION_KEY
+        );
+        boolean saved = editor.commit();
+        synchronized (HeartbeatRecoveryManager.class) {
+            if (cachedClient != null) cachedClient.clearCredentials();
+            cachedClient = null;
+            cachedApiKey = null;
+            cachedDatabaseUrl = null;
+            cachedUid = null;
+        }
+        if (!saved) Log.e(TAG, "Unable to clear the saved heartbeat session.");
     }
 
     private static boolean isValidDatabaseURL(String databaseURL) {

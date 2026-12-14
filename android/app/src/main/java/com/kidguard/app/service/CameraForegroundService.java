@@ -189,18 +189,24 @@ public class CameraForegroundService extends Service {
         return true;
     }
 
-    public static void onHeartbeat(Context context, String deviceId) {
-        for (CameraForegroundService service : ACTIVE_SERVICE_INSTANCES.values()) {
-            if (service == null || !service.isActiveFor(service.mode, service.deviceId)) continue;
-            service.renewWakeLockIfNeeded();
-            service.refreshStreamStatusFromHeartbeat();
-        }
-        if (context == null || deviceId == null) return;
-        if (!isStreamingFor("camera", deviceId)) {
-            restartSavedStream(context, "camera");
-        }
-        if (!isStreamingFor("audio", deviceId)) {
-            restartSavedStream(context, "audio");
+    public static void onHeartbeat(Context context, String ignoredArg) {
+        if (context == null) return;
+        try {
+            if (!HeartbeatRecoveryManager.isRecoveryEnabled(context) ||
+                    HeartbeatRecoveryManager.isRecoveryPaused(context) ||
+                    !HeartbeatRecoveryManager.hasValidRecoverySession(context)) {
+                return;
+            }
+
+            for (CameraForegroundService service : ACTIVE_SERVICE_INSTANCES.values()) {
+                if (service == null || !service.isActiveFor(service.mode, service.deviceId)) continue;
+                service.renewWakeLockIfNeeded();
+                service.refreshStreamStatusFromHeartbeat();
+            }
+        } catch (SecurityException | IllegalStateException error) {
+            Log.w(TAG, "Skipped unsafe background media foreground action on heartbeat.", error);
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Error during CameraForegroundService.onHeartbeat.", error);
         }
     }
 
@@ -441,7 +447,9 @@ public class CameraForegroundService extends Service {
         Log.i(TAG, "onStartCommand action=" + action + " mode=" + mode +
                 " foregroundPromoted=" + foregroundPromoted);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
+        boolean alreadyActive = !stopped && (starting || peerConnection != null);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                !alreadyActive && !isAppVisible()) {
             Log.w(TAG, "Rejecting background " + mode + " foreground-service start.");
             HeartbeatWorkScheduler.ensureScheduled(this);
             String commandId = intent == null ? null : intent.getStringExtra("commandId");
