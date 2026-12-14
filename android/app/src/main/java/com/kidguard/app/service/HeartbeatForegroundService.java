@@ -17,6 +17,8 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
+import com.kidguard.app.R;
+
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,7 +35,7 @@ public final class HeartbeatForegroundService extends Service {
     public static final String EXTRA_COMMAND = "command";
 
     private static final String TAG = "HeartbeatForegroundService";
-    private static final String CHANNEL_ID = "kidguard_heartbeat";
+    private static final String CHANNEL_ID = "kidguard_heartbeat_quiet_v2";
     private static final int NOTIFICATION_ID = 1044;
     private static final long HEARTBEAT_INTERVAL_MS = 15_000L;
 
@@ -64,6 +66,8 @@ public final class HeartbeatForegroundService extends Service {
         }
 
         String action = intent != null ? intent.getAction() : null;
+        Log.i(TAG, "onStartCommand action=" +
+                (action == null ? "sticky restart" : action));
         if (ACTION_STOP.equals(action)) {
             stopRequested = true;
             handler.removeCallbacks(heartbeatRunnable);
@@ -111,8 +115,8 @@ public final class HeartbeatForegroundService extends Service {
         return START_STICKY;
     }
 
-    public static void start(Context context) {
-        if (context == null) return;
+    public static boolean start(Context context) {
+        if (context == null) return false;
         Intent intent = new Intent(context, HeartbeatForegroundService.class)
                 .setAction(ACTION_START);
         try {
@@ -121,8 +125,10 @@ public final class HeartbeatForegroundService extends Service {
             } else {
                 context.startService(intent);
             }
+            return true;
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to start the persistent heartbeat service.", error);
+            return false;
         }
     }
 
@@ -215,9 +221,9 @@ public final class HeartbeatForegroundService extends Service {
 
     private void startForegroundWithNotification() {
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setSmallIcon(R.drawable.ic_stat_kidguard)
                 .setContentTitle("KidGuard")
-                .setContentText("Keeping child device status current")
+                .setContentText("Background sync active")
                 .setOngoing(true)
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
@@ -246,7 +252,7 @@ public final class HeartbeatForegroundService extends Service {
         if (manager != null) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "KidGuard Heartbeat",
+                    "KidGuard Background Sync",
                     NotificationManager.IMPORTANCE_LOW
             );
             channel.setSound(null, null);

@@ -490,7 +490,6 @@ public class NativeScreenCapturePlugin extends Plugin {
         } catch (RuntimeException error) {
             Log.w(TAG, "Heartbeat configuration could not be persisted or started.", error);
             HeartbeatRecoveryManager.setRecoveryEnabled(context, false);
-            HeartbeatWorkScheduler.cancel(context);
             call.reject("Unable to persist or start the device heartbeat: " + error.getMessage(), error);
         }
     }
@@ -516,7 +515,6 @@ public class NativeScreenCapturePlugin extends Plugin {
 
         try {
             HeartbeatRecoveryManager.setRecoveryEnabled(context, false);
-            HeartbeatWorkScheduler.cancel(context);
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to disable heartbeat recovery.", error);
         }

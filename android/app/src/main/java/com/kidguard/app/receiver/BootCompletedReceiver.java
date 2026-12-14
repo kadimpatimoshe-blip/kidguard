@@ -23,8 +23,6 @@ public class BootCompletedReceiver extends BroadcastReceiver {
                     !HeartbeatRecoveryManager.isRecoveryPaused(context) &&
                     HeartbeatRecoveryManager.hasValidRecoverySession(context)) {
                 HeartbeatWorkScheduler.ensureScheduled(context);
-            } else {
-                HeartbeatWorkScheduler.cancel(context);
             }
             return;
         }

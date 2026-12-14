@@ -29,8 +29,6 @@ public class MainActivity extends BridgeActivity {
         HeartbeatRecoveryManager.hasValidRecoverySession(context)) {
       HeartbeatWorkScheduler.ensureScheduled(context);
       HeartbeatForegroundService.start(context);
-    } else {
-      HeartbeatWorkScheduler.cancel(context);
     }
     HeartbeatFirebaseMessagingService.registerCurrentToken(context);
     CameraForegroundService.onAppBecameVisible(context);
