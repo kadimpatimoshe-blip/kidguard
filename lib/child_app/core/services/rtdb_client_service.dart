@@ -7,12 +7,27 @@ import '../../../auth/auth_service.dart';
 /// Standalone Firebase Realtime Database Client for Child Mobile Application
 class RtdbClientService {
   final String databaseUrl;
+  final String wakeEndpointUrl;
   final http.Client _httpClient;
 
   RtdbClientService({
     this.databaseUrl = 'https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app',
+    this.wakeEndpointUrl = const String.fromEnvironment('KIDGUARD_WAKE_API_URL'),
     http.Client? httpClient,
   }) : _httpClient = httpClient ?? http.Client();
+
+  static const Set<String> _wakeCommands = {
+    'startstream', 'stopstream', 'startcamera', 'stopcamera', 'switchcamera',
+    'cameraon', 'cameraoff', 'opencamera', 'closecamera',
+    'startaudio', 'stopaudio', 'startaudiostream', 'stopaudiostream',
+    'startmic', 'stopmic', 'audioon', 'audiooff', 'micon', 'micoff',
+    'startscreenshare', 'stopscreenshare', 'startscreen', 'stopscreen',
+    'startmirror', 'stopmirror', 'synclocation', 'getlocation',
+    'startlocation', 'stoplocation',
+  };
+
+  static String _normalizeCommand(String command) =>
+      command.trim().toLowerCase().replaceAll(RegExp(r'[\s_-]'), '');
 
   Future<Map<String, String>> _authHeaders() async {
     final user = await AuthService().ensureAuthenticatedUser();
@@ -41,6 +56,102 @@ class RtdbClientService {
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (e) {
       debugPrint('RTDB authenticated update failed: $e');
+      return false;
+    }
+  }
+
+  /// Writes a remote command and wakes the child only for media and location commands.
+  Future<bool> sendControlCommand(
+    String deviceId,
+    Map<String, dynamic> payload,
+  ) async {
+    final cleanDeviceId = deviceId.trim().toUpperCase();
+    if (cleanDeviceId.isEmpty || cleanDeviceId.contains('/')) return false;
+    final user = await AuthService().ensureAuthenticatedUser();
+    final commandPayload = <String, dynamic>{
+      ...payload,
+      'parentUid': user.uid,
+      'deviceId': cleanDeviceId,
+    };
+
+    final command = (commandPayload['command'] ?? commandPayload['cmd'])
+            ?.toString()
+            .trim() ??
+        '';
+    final isWakeCommand = _wakeCommands.contains(_normalizeCommand(command));
+    if (isWakeCommand) {
+      commandPayload['requestedAt'] ??=
+          commandPayload['ts'] ?? DateTime.now().millisecondsSinceEpoch;
+    }
+
+    final updated = await updatePath(
+      'devices/$cleanDeviceId/control',
+      commandPayload,
+    );
+    if (!updated) return false;
+
+    if (!isWakeCommand) return true;
+    final commandId =
+        (commandPayload['commandId'] ?? commandPayload['id'])?.toString().trim() ?? '';
+    if (commandId.isEmpty) {
+      debugPrint('Child wake skipped: remote command is missing commandId.');
+      return false;
+    }
+    return wakeChildDevice(
+      deviceId: cleanDeviceId,
+      command: command,
+      commandId: commandId,
+    );
+  }
+
+  Future<bool> wakeChildDevice({
+    required String deviceId,
+    required String command,
+    required String commandId,
+  }) async {
+    final baseUrl = wakeEndpointUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    if (baseUrl.isEmpty) {
+      debugPrint(
+        'Child wake failed: configure KIDGUARD_WAKE_API_URL with the wake server URL.',
+      );
+      return false;
+    }
+    try {
+      final response = await _httpClient.post(
+        Uri.parse('$baseUrl/wake'),
+        headers: await _authHeaders(),
+        body: jsonEncode({
+          'deviceId': deviceId,
+          'command': command,
+          'commandId': commandId,
+        }),
+      );
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        debugPrint('Child wake request failed: HTTP ${response.statusCode}.');
+        return false;
+      }
+
+      final dynamic result;
+      try {
+        result = jsonDecode(response.body);
+      } on FormatException {
+        debugPrint(
+          'Child wake request returned a non-JSON response (HTTP ${response.statusCode}).',
+        );
+        return false;
+      }
+      if (result is! Map ||
+          result['name'] is! String ||
+          (result['name'] as String).isEmpty) {
+        debugPrint(
+          'Child wake request returned an invalid success response (HTTP ${response.statusCode}).',
+        );
+        return false;
+      }
+      return true;
+    } catch (error) {
+      debugPrint('Child wake request failed: $error');
       return false;
     }
   }

@@ -33,6 +33,10 @@ public class HeartbeatRecoveryWorker extends Worker {
         }
         CameraForegroundService.onHeartbeat(context, null);
 
+        // Command wakes dispatch only their matching RTDB command; stream restoration is periodic recovery.
+        if (commandId != null && !commandId.trim().isEmpty()) {
+            return Result.success();
+        }
         if (!CameraForegroundService.restartSavedStream(context, "camera") ||
                 !CameraForegroundService.restartSavedStream(context, "audio")) {
             return Result.retry();

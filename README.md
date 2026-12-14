@@ -110,16 +110,17 @@ flutter pub get
 flutter run
 ```
 
-### Firebase push wake-up setup
+### Child wake endpoint (Firebase Spark-compatible)
 
 The Android FCM receiver requires the Android app configuration from Firebase Console. Register the Android application as `com.kidguard.app` and place its `google-services.json` at `android/app/google-services.json` (do not commit that file). The repository's web Firebase configuration is not an Android FCM configuration.
 
-Install and deploy the RTDB-triggered sender with an authenticated Firebase CLI session:
+Deploy `functions/` as a standalone Node.js web service on Render or another Node host (Node 24): set its root directory to `functions`, install with `npm install`, and use `npm start`. Configure these server environment variables:
 
-```bash
-npm install --prefix functions
-npm run --prefix functions check
-firebase deploy --only functions:dispatchHeartbeatWake
-```
+- `FIREBASE_SERVICE_ACCOUNT`: the full service-account JSON for project `kidguard-3b499`, stored as a host secret (never put it in app/web code or commit it).
+- `FIREBASE_DATABASE_URL`: `https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app` (optional; this is the default).
 
-The default Firebase project is `kidguard-3b499`; confirm the selected project before deployment. Cloud Functions deployment requires a billing-enabled Firebase project. The paired child account must be allowed by the existing RTDB security rules to write `/devices/{deviceId}/fcmToken`; the server function validates the command's `parentUid` against the paired device record before sending a push. FCM command writes are ignored if the request is stale or already acknowledged.
+The service account needs Realtime Database read access and Firebase Cloud Messaging send access; ensure the Firebase Cloud Messaging API is enabled for the project. Verify `GET https://<your-host>/health` returns `{"status":"ok"}`.
+
+Set the parent web console's `VITE_WAKE_API_URL` to the server base URL in `.env`. For Flutter builds, pass `--dart-define=KIDGUARD_WAKE_API_URL=https://<your-host>`. The parent first writes `/devices/{deviceId}/control`, then calls `POST /wake` with its Firebase ID token. Only camera, microphone, screen-mirroring, and location commands request a wake; other control commands do not. The endpoint confirms the parent owns the paired device and that RTDB contains the same fresh, pending command before sending an FCM data message with Android high priority. A successful response contains the FCM `name`.
+
+The FCM message has no `notification` field, so FCM itself does not display a notification. KidGuard intentionally still shows its child approval prompt for camera and microphone requests; streaming remains blocked until the child approves. If `dispatchHeartbeatWake` was previously deployed as a Cloud Function, remove that old trigger before using the endpoint to avoid duplicate wake messages.

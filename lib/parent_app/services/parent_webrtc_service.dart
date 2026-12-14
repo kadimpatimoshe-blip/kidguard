@@ -193,8 +193,8 @@ class ParentWebRtcService {
 
       // Trigger child device camera start via control command
       final now = DateTime.now().millisecondsSinceEpoch;
-      await _rtdbClient.updatePath(
-        'devices/$cleanDeviceId/control',
+      final commandSent = await _rtdbClient.sendControlCommand(
+        cleanDeviceId,
         {
           'command': 'startStream',
           'cameraFacing': _currentCameraFacing,
@@ -206,6 +206,9 @@ class ParentWebRtcService {
           'acknowledged': false,
         },
       );
+      if (!commandSent) {
+        throw StateError('The camera command was written, but the child wake request failed.');
+      }
 
       // Start polling for Child's SDP answer & ICE candidates
       _startCameraAnswerListener(cleanDeviceId);
@@ -281,8 +284,8 @@ class ParentWebRtcService {
     _currentCameraFacing = _currentCameraFacing == 'front' ? 'back' : 'front';
     final now = DateTime.now().millisecondsSinceEpoch;
 
-    await _rtdbClient.updatePath(
-      'devices/$deviceId/control',
+    final commandSent = await _rtdbClient.sendControlCommand(
+      deviceId,
       {
         'command': 'switchCamera',
         'cameraFacing': _currentCameraFacing,
@@ -294,6 +297,11 @@ class ParentWebRtcService {
         'acknowledged': false,
       },
     );
+    if (!commandSent) {
+      _lastError = 'The camera switch command was written, but the child wake request failed.';
+      onError?.call(_lastError!);
+      return false;
+    }
 
     onStatusUpdate?.call('Switched lens to ${_currentCameraFacing.toUpperCase()}');
     onStreamStateChanged?.call();
@@ -319,8 +327,8 @@ class ParentWebRtcService {
 
       if (deviceId.isNotEmpty) {
         final now = DateTime.now().millisecondsSinceEpoch;
-        await _rtdbClient.updatePath(
-          'devices/$deviceId/control',
+        final commandSent = await _rtdbClient.sendControlCommand(
+          deviceId,
           {
             'command': 'stopStream',
             'commandId': 'cmd_${now}_stopCam',
@@ -331,6 +339,9 @@ class ParentWebRtcService {
             'acknowledged': false,
           },
         );
+        if (!commandSent) {
+          throw StateError('The camera stop command was written, but the child wake request failed.');
+        }
         await _rtdbClient.updatePath(
           'devices/$deviceId/stream',
           {
@@ -341,7 +352,10 @@ class ParentWebRtcService {
           },
         );
       }
-    } catch (_) {}
+    } catch (error) {
+      _lastError = 'Unable to stop camera stream: $error';
+      onError?.call(_lastError!);
+    }
 
     onStreamStateChanged?.call();
   }
@@ -447,8 +461,8 @@ class ParentWebRtcService {
       );
 
       final now = DateTime.now().millisecondsSinceEpoch;
-      await _rtdbClient.updatePath(
-        'devices/$cleanDeviceId/control',
+      final commandSent = await _rtdbClient.sendControlCommand(
+        cleanDeviceId,
         {
           'command': 'startScreenShare',
           'commandId': 'cmd_${now}_screen',
@@ -459,6 +473,9 @@ class ParentWebRtcService {
           'acknowledged': false,
         },
       );
+      if (!commandSent) {
+        throw StateError('The screen command was written, but the child wake request failed.');
+      }
 
       _startScreenAnswerListener(cleanDeviceId);
       _screenStreamTimeout?.cancel();
@@ -545,8 +562,8 @@ class ParentWebRtcService {
 
       if (deviceId.isNotEmpty) {
         final now = DateTime.now().millisecondsSinceEpoch;
-        await _rtdbClient.updatePath(
-          'devices/$deviceId/control',
+        final commandSent = await _rtdbClient.sendControlCommand(
+          deviceId,
           {
             'command': 'stopScreenShare',
             'commandId': 'cmd_${now}_stopScreen',
@@ -557,6 +574,9 @@ class ParentWebRtcService {
             'acknowledged': false,
           },
         );
+        if (!commandSent) {
+          throw StateError('The screen stop command was written, but the child wake request failed.');
+        }
         await _rtdbClient.updatePath(
           'devices/$deviceId/screen',
           {
@@ -568,7 +588,10 @@ class ParentWebRtcService {
           },
         );
       }
-    } catch (_) {}
+    } catch (error) {
+      _lastError = 'Unable to stop screen mirroring: $error';
+      onError?.call(_lastError!);
+    }
 
     onStreamStateChanged?.call();
   }
@@ -637,8 +660,8 @@ class ParentWebRtcService {
       );
 
       final now = DateTime.now().millisecondsSinceEpoch;
-      await _rtdbClient.updatePath(
-        'devices/$cleanDeviceId/control',
+      final commandSent = await _rtdbClient.sendControlCommand(
+        cleanDeviceId,
         {
           'command': 'startAudio',
           'commandId': 'cmd_${now}_audio',
@@ -649,6 +672,9 @@ class ParentWebRtcService {
           'acknowledged': false,
         },
       );
+      if (!commandSent) {
+        throw StateError('The microphone command was written, but the child wake request failed.');
+      }
 
       _startAudioAnswerListener(cleanDeviceId);
       onStreamStateChanged?.call();
@@ -727,8 +753,8 @@ class ParentWebRtcService {
 
       if (deviceId.isNotEmpty) {
         final now = DateTime.now().millisecondsSinceEpoch;
-        await _rtdbClient.updatePath(
-          'devices/$deviceId/control',
+        final commandSent = await _rtdbClient.sendControlCommand(
+          deviceId,
           {
             'command': 'stopAudio',
             'commandId': 'cmd_${now}_stopAudio',
@@ -739,6 +765,9 @@ class ParentWebRtcService {
             'acknowledged': false,
           },
         );
+        if (!commandSent) {
+          throw StateError('The microphone stop command was written, but the child wake request failed.');
+        }
         await _rtdbClient.updatePath(
           'devices/$deviceId/audio',
           {
@@ -750,7 +779,10 @@ class ParentWebRtcService {
           },
         );
       }
-    } catch (_) {}
+    } catch (error) {
+      _lastError = 'Unable to stop audio stream: $error';
+      onError?.call(_lastError!);
+    }
 
     onStreamStateChanged?.call();
   }

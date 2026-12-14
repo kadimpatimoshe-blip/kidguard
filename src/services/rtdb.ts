@@ -300,15 +300,54 @@ export const isDeviceLive = (dev: any, maxAgeMs = 75000) => {
 };
 
 // ---------------- REMOTE COMMANDS ----------------
-export const sendCmd = (
+const wakeCommandNames = new Set([
+  "startstream", "stopstream", "startcamera", "stopcamera", "switchcamera",
+  "cameraon", "cameraoff", "opencamera", "closecamera",
+  "startaudio", "stopaudio", "startaudiostream", "stopaudiostream",
+  "startmic", "stopmic", "audioon", "audiooff", "micon", "micoff",
+  "startscreenshare", "stopscreenshare", "startscreen", "stopscreen",
+  "startmirror", "stopmirror", "synclocation", "getlocation",
+  "startlocation", "stoplocation",
+]);
+
+const isWakeCommand = (command: string) =>
+  wakeCommandNames.has(command.trim().toLowerCase().replace(/[\s_-]/g, ""));
+
+const wakeChildDevice = async (deviceId: string, command: string, commandId: string) => {
+  const endpointUrl = import.meta.env.VITE_WAKE_API_URL?.trim().replace(/\/+$/, "");
+  if (!endpointUrl) {
+    throw new Error("VITE_WAKE_API_URL must be configured to wake child devices.");
+  }
+  const user = await ensureAuthenticatedUser();
+  const idToken = await user.getIdToken();
+  const response = await fetch(`${endpointUrl}/wake`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ deviceId, command, commandId }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || typeof result?.name !== "string" || !result.name) {
+    const message = typeof result?.error === "string" ? result.error : `HTTP ${response.status}`;
+    throw new Error(`Child wake request failed: ${message}`);
+  }
+};
+
+export const sendCmd = async (
   code: string,
   cmd: string,
   extra: Record<string, any> = {},
   isCancelled: () => boolean = () => false
-) =>
-  pushData(code, "control", {
+) => {
+  const deviceId = norm(code);
+  if (!deviceId || isCancelled()) return;
+  const commandId = String(extra.commandId || extra.id || `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const payload = {
     cmd,
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: commandId,
+    commandId,
     ack: false,
     acknowledged: false,
     status: "pending",
@@ -316,8 +355,14 @@ export const sendCmd = (
     lastError: null,
     ...extra,
     parentUid: extra.parentUid ?? auth.currentUser?.uid ?? null,
-    deviceId: norm(code),
-  }, isCancelled);
+    deviceId,
+  };
+  const wakeCommand = String(extra.command ?? cmd);
+  await pushData(deviceId, "control", payload, isCancelled);
+  if (isWakeCommand(wakeCommand)) {
+    await wakeChildDevice(deviceId, wakeCommand, commandId);
+  }
+};
 
 export const watchCmd = (code: string, cb: (cmd: any) => void) => {
   let lastId = "";

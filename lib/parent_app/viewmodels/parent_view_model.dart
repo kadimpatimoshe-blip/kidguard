@@ -431,8 +431,8 @@ class ParentViewModel extends ChangeNotifier {
   Future<bool> refreshGpsLocation(String pairingCode) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final deviceId = _resolveDeviceId(pairingCode);
-    final ok = await _rtdbClient.updatePath(
-      'devices/$deviceId/control',
+    final ok = await _rtdbClient.sendControlCommand(
+      deviceId,
       {
         'command': 'syncLocation',
         'commandId': 'cmd_${now}_gps',
@@ -445,6 +445,9 @@ class ParentViewModel extends ChangeNotifier {
     );
     if (ok) {
       _statusMessage = 'Dispatched real-time GPS refresh request to child device';
+      notifyListeners();
+    } else {
+      _errorMessage = 'The GPS command could not be written or the child wake request failed.';
       notifyListeners();
     }
     return ok;
@@ -562,7 +565,7 @@ class ParentViewModel extends ChangeNotifier {
       'parentUid': parentUid,
       'deviceId': deviceId,
     };
-    return await _rtdbClient.updatePath('devices/$deviceId/control', payload);
+    return await _rtdbClient.sendControlCommand(deviceId, payload);
   }
 
   /// Unlinks child device

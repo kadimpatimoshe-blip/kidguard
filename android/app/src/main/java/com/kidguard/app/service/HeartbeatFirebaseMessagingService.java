@@ -44,7 +44,7 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
         String commandId = data.get("commandId");
         String command = data.get("command");
         if (deviceId == null ||
-                !deviceId.equals(HeartbeatForegroundService.getDeviceId(this)) ||
+                !deviceId.trim().equalsIgnoreCase(HeartbeatForegroundService.getDeviceId(this)) ||
                 commandId == null || commandId.trim().isEmpty() ||
                 command == null || command.trim().isEmpty() ||
                 !HeartbeatForegroundService.isRecoveryEnabled(this) ||
