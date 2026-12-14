@@ -2,6 +2,7 @@ package com.kidguard.app.service;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.Log;
@@ -26,7 +27,7 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
 
     @Override
     public void onNewToken(String token) {
-        HeartbeatForegroundService.saveFcmToken(this, token);
+        HeartbeatRecoveryManager.saveFcmToken(this, token);
         registerToken(this, token);
     }
 
@@ -44,11 +45,11 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
         String commandId = data.get("commandId");
         String command = data.get("command");
         if (deviceId == null ||
-                !deviceId.trim().equalsIgnoreCase(HeartbeatForegroundService.getDeviceId(this)) ||
+                !deviceId.trim().equalsIgnoreCase(HeartbeatRecoveryManager.getDeviceId(this)) ||
                 commandId == null || commandId.trim().isEmpty() ||
                 command == null || command.trim().isEmpty() ||
-                !HeartbeatForegroundService.isRecoveryEnabled(this) ||
-                !HeartbeatForegroundService.hasValidRecoverySession(this)) {
+                !HeartbeatRecoveryManager.isRecoveryEnabled(this) ||
+                !HeartbeatRecoveryManager.hasValidRecoverySession(this)) {
             Log.w(TAG, "Ignoring a heartbeat wake message without a matching paired session.");
             return;
         }
@@ -61,6 +62,22 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
             } else {
                 RemoteCommandApprovalNotification.show(this, deviceId, commandId, command);
             }
+        }
+
+        Intent serviceIntent = new Intent(this, HeartbeatForegroundService.class)
+                .putExtra(HeartbeatForegroundService.EXTRA_ACTION,
+                        HeartbeatForegroundService.ACTION_WAKE_HEARTBEAT)
+                .putExtra(HeartbeatForegroundService.EXTRA_DEVICE_ID, deviceId)
+                .putExtra(HeartbeatForegroundService.EXTRA_COMMAND_ID, commandId)
+                .putExtra(HeartbeatForegroundService.EXTRA_COMMAND, command);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(this, serviceIntent);
+            } else {
+                startService(serviceIntent);
+            }
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to start the heartbeat wake foreground service.", error);
         }
 
         if (!HeartbeatWorkScheduler.enqueueWake(this, commandId)) {
@@ -82,18 +99,18 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
 
     private static void registerToken(Context context, String token) {
         if (context == null || token == null || token.trim().isEmpty()) return;
-        HeartbeatForegroundService.saveFcmToken(context, token);
-        if (!HeartbeatForegroundService.hasValidRecoverySession(context)) return;
+        HeartbeatRecoveryManager.saveFcmToken(context, token);
+        if (!HeartbeatRecoveryManager.hasValidRecoverySession(context)) return;
 
         try {
             tokenWriter.execute(() -> {
-                String deviceId = HeartbeatForegroundService.getDeviceId(context);
+                String deviceId = HeartbeatRecoveryManager.getDeviceId(context);
                 try {
                     FirebaseRtdbRestClient client = new FirebaseRtdbRestClient(
-                            HeartbeatForegroundService.getApiKey(context),
-                            HeartbeatForegroundService.getDatabaseURL(context),
-                            HeartbeatForegroundService.getRefreshToken(context),
-                            HeartbeatForegroundService.getUid(context)
+                            HeartbeatRecoveryManager.getApiKey(context),
+                            HeartbeatRecoveryManager.getDatabaseURL(context),
+                            HeartbeatRecoveryManager.getRefreshToken(context),
+                            HeartbeatRecoveryManager.getUid(context)
                     );
                     JSONObject tokenRecord = new JSONObject()
                             .put("token", token)
@@ -101,7 +118,7 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
                     client.put("devices/" + deviceId + "/fcmToken", tokenRecord);
                     String rotatedRefreshToken = client.getRefreshToken();
                     if (!rotatedRefreshToken.isEmpty()) {
-                        HeartbeatForegroundService.saveRefreshToken(context, rotatedRefreshToken);
+                        HeartbeatRecoveryManager.saveRefreshToken(context, rotatedRefreshToken);
                     }
                 } catch (IOException | JSONException | IllegalArgumentException error) {
                     Log.e(TAG, "Unable to register the FCM token for the paired child device.", error);

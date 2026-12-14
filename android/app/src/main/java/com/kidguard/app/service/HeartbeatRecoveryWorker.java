@@ -18,16 +18,16 @@ public class HeartbeatRecoveryWorker extends Worker {
     public Result doWork() {
         Context context = getApplicationContext();
         if (isStopped() ||
-                !HeartbeatForegroundService.isRecoveryEnabled(context) ||
-                HeartbeatForegroundService.isRecoveryPaused(context)) {
+                !HeartbeatRecoveryManager.isRecoveryEnabled(context) ||
+                HeartbeatRecoveryManager.isRecoveryPaused(context)) {
             return Result.success();
         }
-        if (!HeartbeatForegroundService.hasValidRecoverySession(context)) {
+        if (!HeartbeatRecoveryManager.hasValidRecoverySession(context)) {
             return Result.success();
         }
 
         String commandId = getInputData().getString(KEY_COMMAND_ID);
-        if (!HeartbeatForegroundService.runOneShotSync(context, commandId)) {
+        if (!HeartbeatRecoveryManager.runOneShotSync(context, commandId)) {
             Log.w(TAG, "One-shot heartbeat sync failed; scheduling a retry.");
             return Result.retry();
         }

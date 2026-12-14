@@ -1,0 +1,672 @@
+package com.kidguard.app.service;
+
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.util.Log;
+
+import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.net.URL;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class HeartbeatRecoveryManager {
+    private static final String TAG = "KidGuardHeartbeat";
+    private static final String RECOVERY_ENABLED_KEY = "recoveryEnabled";
+    private static final String RECOVERY_PAUSED_KEY = "recoveryPaused";
+    private static final String FCM_TOKEN_KEY = "fcmToken";
+    private static final String REMOTE_COMMAND_DECISION_ID_KEY = "remoteCommandDecisionId";
+    private static final String REMOTE_COMMAND_DECISION_KEY = "remoteCommandDecision";
+    private static final String DB_URL =
+            "https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app";
+    private static final AtomicBoolean syncInProgress = new AtomicBoolean();
+
+    private HeartbeatRecoveryManager() {}
+
+    public static boolean runOneShotSync(Context context, String expectedCommandId) {
+        if (context == null) return false;
+        Context appContext = context.getApplicationContext();
+        if (!isRecoveryEnabled(appContext) || isRecoveryPaused(appContext)) return true;
+
+        String deviceId = getDeviceId(appContext);
+        String uid = getUid(appContext);
+        String refreshToken = getRefreshToken(appContext);
+        if (!isValidDeviceId(deviceId) || !isValidUid(uid) || refreshToken.isEmpty()) {
+            Log.w(TAG, "One-shot heartbeat sync skipped because recovery credentials are incomplete.");
+            return false;
+        }
+
+        if (!syncInProgress.compareAndSet(false, true)) {
+            Log.i(TAG, "One-shot heartbeat sync is already running.");
+            return false;
+        }
+        try {
+            final FirebaseRtdbRestClient client;
+            try {
+                client = new FirebaseRtdbRestClient(
+                        getApiKey(appContext),
+                        getDatabaseURL(appContext),
+                        refreshToken,
+                        uid
+                );
+            } catch (IllegalArgumentException error) {
+                Log.w(TAG, "Unable to initialize the one-shot heartbeat sync.", error);
+                return false;
+            }
+
+            try {
+                JSONObject heartbeat = heartbeatPayload(System.currentTimeMillis());
+                client.patch("devices/" + deviceId, heartbeat);
+                String parentUid = getParentUid(appContext);
+                if (!parentUid.isEmpty()) {
+                    client.patch("parents/" + parentUid + "/children/" + deviceId, heartbeat);
+                }
+                pollControlCommands(appContext, client, deviceId, expectedCommandId);
+                String rotatedRefreshToken = client.getRefreshToken();
+                if (!rotatedRefreshToken.isEmpty()) {
+                    saveRefreshToken(appContext, rotatedRefreshToken);
+                }
+                Log.i(TAG, "One-shot RTDB heartbeat sync succeeded.");
+                return true;
+            } catch (IOException | JSONException | RuntimeException error) {
+                Log.w(TAG, "One-shot RTDB heartbeat sync failed.", error);
+                return false;
+            }
+        } finally {
+            syncInProgress.set(false);
+        }
+    }
+
+    private static void pollControlCommands(
+            Context context,
+            FirebaseRtdbRestClient client,
+            String deviceId,
+            String expectedCommandId
+    ) throws IOException, JSONException {
+        JSONObject control = client.get("devices/" + deviceId + "/control");
+        if (control == null) return;
+        boolean hasAckFields = control.has("ack") && control.has("acknowledged");
+        boolean acknowledged = hasAckFields
+                ? control.optBoolean("ack", false) && control.optBoolean("acknowledged", false)
+                : control.optBoolean("ack", false) ||
+                    control.optBoolean("acknowledged", false);
+        if (acknowledged) return;
+
+        String rawCmd = control.optString("cmd", control.optString("command", "")).trim();
+        if (rawCmd.isEmpty()) return;
+
+        String cmdId = control.optString(
+                "commandId",
+                control.optString("id", "")
+        ).trim();
+        if (expectedCommandId != null &&
+                !expectedCommandId.trim().equals(cmdId)) return;
+        String normalizedCommand = rawCmd.toUpperCase(Locale.US);
+        String dispatchError;
+        if (isMediaStartCommand(normalizedCommand)) {
+            String decision = getRemoteCommandDecision(context, cmdId);
+            if ("declined".equals(decision)) {
+                dispatchError = "The child declined the camera or microphone request.";
+            } else if (!"approved".equals(decision)) {
+                if (cmdId.isEmpty()) {
+                    dispatchError =
+                            "Cannot request child approval because this media command has no command ID.";
+                } else if (!RemoteCommandApprovalNotification.show(
+                        context,
+                        deviceId,
+                        cmdId,
+                        rawCmd
+                )) {
+                    dispatchError =
+                            "Could not display the child approval prompt. Check KidGuard's notification permission and try again.";
+                } else {
+                    return;
+                }
+            } else {
+                dispatchError = dispatchControlCommand(context, deviceId, normalizedCommand, control);
+            }
+        } else {
+            dispatchError = dispatchControlCommand(context, deviceId, normalizedCommand, control);
+        }
+
+        JSONObject ackPayload = new JSONObject()
+                .put("ack", true)
+                .put("acknowledged", true)
+                .put("ackAt", System.currentTimeMillis())
+                .put("status", dispatchError == null ? "accepted" : "failed")
+                .put("error", dispatchError == null ? JSONObject.NULL : dispatchError)
+                .put("lastError", dispatchError == null ? JSONObject.NULL : dispatchError);
+        client.patch("devices/" + deviceId + "/control", ackPayload);
+        clearRemoteCommandDecision(context, cmdId);
+    }
+
+    private static boolean isMediaStartCommand(String command) {
+        return "START_CAMERA".equals(command) ||
+                "START_STREAM".equals(command) ||
+                "STARTCAMERA".equals(command) ||
+                "STARTSTREAM".equals(command) ||
+                "CAMERA_ON".equals(command) ||
+                "OPEN_CAMERA".equals(command) ||
+                "START_AUDIO".equals(command) ||
+                "STARTAUDIO".equals(command) ||
+                "START_AUDIO_STREAM".equals(command) ||
+                "STARTAUDIOSTREAM".equals(command) ||
+                "START_MIC".equals(command) ||
+                "AUDIO_ON".equals(command) ||
+                "MIC_ON".equals(command);
+    }
+
+    private static String dispatchControlCommand(
+            Context context,
+            String deviceId,
+            String cmd,
+            JSONObject control
+    ) {
+        String facing = control.optString("facing", control.optString("cameraFacing", "environment"));
+        String iceServers = control.optString("iceServers", getIceServers(context));
+        if (!iceServers.trim().isEmpty()) saveIceServers(context, iceServers.trim());
+        String dispatchError = null;
+        switch (cmd) {
+            case "START_CAMERA":
+            case "START_STREAM":
+            case "STARTCAMERA":
+            case "STARTSTREAM":
+            case "CAMERA_ON":
+            case "OPEN_CAMERA":
+                dispatchError = sendServiceIntent(
+                        context,
+                        CameraForegroundService.class,
+                        CameraForegroundService.ACTION_START,
+                        deviceId,
+                        facing,
+                        "camera",
+                        iceServers,
+                        null
+                );
+                break;
+            case "STOP_CAMERA":
+            case "STOP_STREAM":
+            case "STOPCAMERA":
+            case "STOPSTREAM":
+            case "CAMERA_OFF":
+            case "CLOSE_CAMERA":
+                dispatchError = sendServiceIntent(
+                        context,
+                        CameraForegroundService.class,
+                        CameraForegroundService.ACTION_STOP,
+                        deviceId,
+                        facing,
+                        "camera",
+                        iceServers,
+                        null
+                );
+                break;
+            case "SWITCHCAMERA":
+            case "SWITCH_CAMERA":
+                dispatchError = sendServiceIntent(
+                        context,
+                        CameraForegroundService.class,
+                        CameraForegroundService.ACTION_SWITCH_CAMERA,
+                        deviceId,
+                        control.optString("cameraFacing", facing),
+                        "camera",
+                        iceServers,
+                        control.optString("commandId", control.optString("id", ""))
+                );
+                break;
+            case "START_AUDIO":
+            case "STARTAUDIO":
+            case "START_AUDIO_STREAM":
+            case "STARTAUDIOSTREAM":
+            case "START_MIC":
+            case "AUDIO_ON":
+            case "MIC_ON":
+                dispatchError = sendServiceIntent(
+                        context,
+                        AudioForegroundService.class,
+                        CameraForegroundService.ACTION_START,
+                        deviceId,
+                        null,
+                        "audio",
+                        iceServers,
+                        null
+                );
+                break;
+            case "STOP_AUDIO":
+            case "STOPAUDIO":
+            case "STOP_AUDIO_STREAM":
+            case "STOPAUDIOSTREAM":
+            case "STOP_MIC":
+            case "AUDIO_OFF":
+            case "MIC_OFF":
+                dispatchError = sendServiceIntent(
+                        context,
+                        AudioForegroundService.class,
+                        CameraForegroundService.ACTION_STOP,
+                        deviceId,
+                        null,
+                        "audio",
+                        iceServers,
+                        null
+                );
+                break;
+            case "STARTSCREENSHARE":
+            case "START_SCREEN_SHARE":
+            case "START_SCREEN":
+            case "START_MIRROR":
+            case "SCREEN_ON":
+                dispatchError =
+                        "Screen sharing must be started in KidGuard on the child phone and confirmed there.";
+                Log.w(TAG, "Ignoring remote screen-start because Android requires on-device user consent.");
+                break;
+            case "STOPSCREENSHARE":
+            case "STOP_SCREEN_SHARE":
+            case "STOP_SCREEN":
+            case "STOP_MIRROR":
+            case "SCREEN_OFF":
+                dispatchError = sendServiceIntent(
+                        context,
+                        MediaProjectionForegroundService.class,
+                        MediaProjectionForegroundService.ACTION_STOP,
+                        deviceId,
+                        null,
+                        "screen",
+                        iceServers,
+                        null
+                );
+                break;
+            case "GET_LOCATION":
+            case "SYNC_LOCATION":
+            case "SYNCLOCATION":
+            case "START_LOCATION":
+            case "STARTLOCATION":
+                dispatchError = sendServiceIntent(
+                        context,
+                        LocationForegroundService.class,
+                        LocationForegroundService.ACTION_START,
+                        deviceId,
+                        null,
+                        "location",
+                        iceServers,
+                        control.optString("commandId", control.optString("id", ""))
+                );
+                break;
+            case "STOP_LOCATION":
+            case "STOPLOCATION":
+                dispatchError = sendServiceIntent(
+                        context,
+                        LocationForegroundService.class,
+                        LocationForegroundService.ACTION_STOP,
+                        deviceId,
+                        null,
+                        "location",
+                        iceServers,
+                        control.optString("commandId", control.optString("id", ""))
+                );
+                break;
+            case "SYNC_APP_USAGE":
+            case "SYNCAPPUSAGE":
+            case "SYNC_CALL_LOGS":
+            case "SYNCCALLLOGS":
+                Log.d(TAG, "Telemetry sync command is handled by the active child app: " + cmd);
+                break;
+            default:
+                dispatchError = "Unsupported child-device command: " + cmd;
+                Log.w(TAG, dispatchError);
+                break;
+        }
+        return dispatchError;
+    }
+
+    private static String sendServiceIntent(
+            Context context,
+            Class<? extends Service> serviceClass,
+            String action,
+            String deviceId,
+            @Nullable String facing,
+            String mode,
+            String iceServers,
+            String commandId
+    ) {
+        String code = deviceId.trim().toUpperCase(Locale.US);
+        boolean mediaStreamStart =
+                CameraForegroundService.ACTION_START.equals(action) &&
+                        ("camera".equals(mode) || "audio".equals(mode));
+        if (CameraForegroundService.ACTION_STOP.equals(action) ||
+                LocationForegroundService.ACTION_STOP.equals(action) ||
+                MediaProjectionForegroundService.ACTION_STOP.equals(action)) {
+            if (CameraForegroundService.class.equals(serviceClass) ||
+                    AudioForegroundService.class.equals(serviceClass)) {
+                CameraForegroundService.stopExistingStream(context, mode);
+            } else {
+                context.stopService(new Intent(context, serviceClass));
+            }
+            return null;
+        }
+        if (mediaStreamStart &&
+                CameraForegroundService.maintainActiveStream(mode, code, facing)) {
+            return null;
+        }
+        if (mediaStreamStart &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                !CameraForegroundService.isAppVisible()) {
+            CameraForegroundService.queuePendingStart(context, mode, code, facing, iceServers);
+            return "Open KidGuard on the child device to start camera or microphone streaming.";
+        }
+        if (CameraForegroundService.ACTION_START.equals(action)) {
+            if ("audio".equals(mode) &&
+                    ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.RECORD_AUDIO
+                    ) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return "Microphone permission is not granted on the child phone.";
+            }
+            if ("camera".equals(mode) &&
+                    ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.CAMERA
+                    ) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return "Camera permission is not granted on the child phone.";
+            }
+            if ("location".equals(mode) &&
+                    ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.ACCESS_FINE_LOCATION
+                    ) !=
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                    ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.ACCESS_COARSE_LOCATION
+                    ) !=
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return "Location permission is not granted on the child phone.";
+            }
+        }
+        if (CameraForegroundService.ACTION_SWITCH_CAMERA.equals(action) &&
+                !CameraForegroundService.isStreamingFor("camera", code)) {
+            return "Cannot switch camera because no camera stream is active on the child phone.";
+        }
+
+        Intent serviceIntent = new Intent(context, serviceClass);
+        serviceIntent.setAction(action);
+        serviceIntent.putExtra(CameraForegroundService.EXTRA_DEVICE_ID, code);
+        serviceIntent.putExtra(CameraForegroundService.EXTRA_UID, getUid(context));
+        serviceIntent.putExtra(CameraForegroundService.EXTRA_PARENT_UID, getParentUid(context));
+        serviceIntent.putExtra(CameraForegroundService.EXTRA_REFRESH_TOKEN, getRefreshToken(context));
+        serviceIntent.putExtra(CameraForegroundService.EXTRA_API_KEY, getApiKey(context));
+        serviceIntent.putExtra(CameraForegroundService.EXTRA_DATABASE_URL, getDatabaseURL(context));
+        serviceIntent.putExtra(CameraForegroundService.EXTRA_MODE, mode);
+        serviceIntent.putExtra(CameraForegroundService.EXTRA_ICE_SERVERS, iceServers);
+        if (commandId != null && !commandId.trim().isEmpty()) {
+            serviceIntent.putExtra("commandId", commandId.trim());
+        }
+        if (facing != null && !facing.trim().isEmpty()) {
+            serviceIntent.putExtra(CameraForegroundService.EXTRA_CAMERA_FACING, facing.trim());
+        }
+        try {
+            if (mediaStreamStart) {
+                Log.i(TAG, "Dispatching native " + mode + " stream start to " +
+                        serviceClass.getSimpleName() + ".");
+            }
+            if (CameraForegroundService.ACTION_START.equals(action) ||
+                    MediaProjectionForegroundService.ACTION_START.equals(action) ||
+                    LocationForegroundService.ACTION_START.equals(action)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ContextCompat.startForegroundService(context, serviceIntent);
+                } else {
+                    context.startService(serviceIntent);
+                }
+            } else {
+                context.startService(serviceIntent);
+            }
+            return null;
+        } catch (Exception error) {
+            Log.w(TAG, "Unable to dispatch command to " + serviceClass.getSimpleName(), error);
+            String detail = error.getMessage();
+            return "Android could not start " + serviceClass.getSimpleName() +
+                    (detail == null || detail.trim().isEmpty() ? "." : ": " + detail);
+        }
+    }
+
+    private static JSONObject heartbeatPayload(long now) throws JSONException {
+        JSONObject presence = new JSONObject()
+                .put("online", true)
+                .put("heartbeatAt", now)
+                .put("lastSeen", now);
+        return new JSONObject()
+                .put("online", true)
+                .put("isOnline", true)
+                .put("lastHeartbeat", now)
+                .put("lastSeen", now)
+                .put("ts", now)
+                .put("presence", presence);
+    }
+
+    private static SharedPreferences preferences(Context context) {
+        Context storageContext = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                ? context.createDeviceProtectedStorageContext()
+                : context;
+        return storageContext.getSharedPreferences("hb", Context.MODE_PRIVATE);
+    }
+
+    public static void saveCode(Context context, String code) {
+        if (context == null || code == null) return;
+        preferences(context).edit().putString("c", code.trim()).apply();
+    }
+
+    public static String getCode(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString("c", "");
+        return value != null ? value.trim() : "";
+    }
+
+    public static void saveDeviceId(Context context, String deviceId) {
+        if (context == null || deviceId == null) return;
+        preferences(context).edit().putString("deviceId", deviceId.trim().toUpperCase(Locale.US)).apply();
+    }
+
+    public static String getDeviceId(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString("deviceId", "");
+        return value != null ? value.trim().toUpperCase(Locale.US) : "";
+    }
+
+    public static void setRecoveryEnabled(Context context, boolean enabled) {
+        if (context == null) return;
+        preferences(context).edit().putBoolean(RECOVERY_ENABLED_KEY, enabled).commit();
+    }
+
+    public static boolean isRecoveryEnabled(Context context) {
+        return context != null &&
+                preferences(context).getBoolean(RECOVERY_ENABLED_KEY, true);
+    }
+
+    public static boolean isRecoveryPaused(Context context) {
+        return context != null &&
+                preferences(context).getBoolean(RECOVERY_PAUSED_KEY, false);
+    }
+
+    public static void pauseRecovery(Context context) {
+        if (context == null) return;
+        if (!preferences(context).edit().putBoolean(RECOVERY_PAUSED_KEY, true).commit()) {
+            Log.e(TAG, "Unable to persist the heartbeat recovery pause.");
+        }
+    }
+
+    public static void resumeRecovery(Context context) {
+        if (context == null) return;
+        if (!preferences(context).edit().remove(RECOVERY_PAUSED_KEY).commit()) {
+            Log.e(TAG, "Unable to clear the heartbeat recovery pause.");
+        }
+    }
+
+    public static void saveFcmToken(Context context, String token) {
+        if (context == null || token == null || token.trim().isEmpty()) return;
+        preferences(context).edit().putString(FCM_TOKEN_KEY, token.trim()).apply();
+    }
+
+    public static String getFcmToken(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString(FCM_TOKEN_KEY, "");
+        return value != null ? value.trim() : "";
+    }
+
+    public static void setRemoteCommandDecision(
+            Context context,
+            String commandId,
+            boolean approved
+    ) {
+        if (context == null || commandId == null || commandId.trim().isEmpty()) return;
+        boolean saved = preferences(context).edit()
+                .putString(REMOTE_COMMAND_DECISION_ID_KEY, commandId.trim())
+                .putString(REMOTE_COMMAND_DECISION_KEY, approved ? "approved" : "declined")
+                .commit();
+        if (!saved) Log.e(TAG, "Unable to persist the child decision for a parent request.");
+    }
+
+    public static boolean hasRemoteCommandDecision(Context context) {
+        return context != null &&
+                preferences(context).contains(REMOTE_COMMAND_DECISION_ID_KEY);
+    }
+
+    private static String getRemoteCommandDecision(Context context, String commandId) {
+        if (context == null || commandId == null || commandId.trim().isEmpty()) return null;
+        SharedPreferences prefs = preferences(context);
+        if (!commandId.trim().equals(prefs.getString(REMOTE_COMMAND_DECISION_ID_KEY, ""))) {
+            return null;
+        }
+        return prefs.getString(REMOTE_COMMAND_DECISION_KEY, null);
+    }
+
+    private static void clearRemoteCommandDecision(Context context, String commandId) {
+        if (context == null || commandId == null || commandId.trim().isEmpty()) return;
+        SharedPreferences prefs = preferences(context);
+        if (commandId.trim().equals(prefs.getString(REMOTE_COMMAND_DECISION_ID_KEY, ""))) {
+            prefs.edit()
+                    .remove(REMOTE_COMMAND_DECISION_ID_KEY)
+                    .remove(REMOTE_COMMAND_DECISION_KEY)
+                    .apply();
+        }
+    }
+
+    public static boolean hasValidRecoverySession(Context context) {
+        return context != null &&
+                isValidDeviceId(getDeviceId(context)) &&
+                isValidUid(getUid(context)) &&
+                !getRefreshToken(context).isEmpty();
+    }
+
+    public static void saveUid(Context context, String uid) {
+        if (context == null || uid == null) return;
+        preferences(context).edit().putString("uid", uid.trim()).apply();
+    }
+
+    public static String getUid(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString("uid", "");
+        return value != null ? value.trim() : "";
+    }
+
+    public static void saveParentUid(Context context, String parentUid) {
+        if (context == null || parentUid == null) return;
+        preferences(context).edit().putString("parentUid", parentUid.trim()).apply();
+    }
+
+    public static String getParentUid(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString("parentUid", "");
+        return value != null ? value.trim() : "";
+    }
+
+    public static void saveToken(Context context, String token) {
+        if (context == null || token == null) return;
+        preferences(context).edit().putString("t", token.trim()).apply();
+    }
+
+    public static String getToken(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString("t", "");
+        return value != null ? value.trim() : "";
+    }
+
+    public static void saveRefreshToken(Context context, String refreshToken) {
+        if (context == null || refreshToken == null) return;
+        preferences(context).edit().putString("rt", refreshToken.trim()).apply();
+    }
+
+    public static String getRefreshToken(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString("rt", "");
+        return value != null ? value.trim() : "";
+    }
+
+    public static void saveApiKey(Context context, String apiKey) {
+        if (context == null || apiKey == null) return;
+        preferences(context).edit().putString("ak", apiKey.trim()).apply();
+    }
+
+    public static String getApiKey(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString("ak", "");
+        return value != null ? value.trim() : "";
+    }
+
+    public static void saveDatabaseURL(Context context, String databaseURL) {
+        if (context == null || databaseURL == null) return;
+        preferences(context).edit().putString("dbUrl", databaseURL.trim()).apply();
+    }
+
+    public static String getDatabaseURL(Context context) {
+        if (context == null) return DB_URL;
+        String value = preferences(context).getString("dbUrl", DB_URL);
+        if (value == null || value.trim().isEmpty()) return DB_URL;
+
+        String databaseURL = value.trim();
+        if (!isValidDatabaseURL(databaseURL)) {
+            Log.w(TAG, "Invalid Firebase database URL; using the default database URL.");
+            return DB_URL;
+        }
+        return databaseURL.replaceAll("/+$", "");
+    }
+
+    public static void saveIceServers(Context context, String iceServers) {
+        if (context == null || iceServers == null) return;
+        preferences(context).edit().putString("iceServers", iceServers.trim()).apply();
+    }
+
+    public static String getIceServers(Context context) {
+        if (context == null) return "";
+        String value = preferences(context).getString("iceServers", "");
+        return value != null ? value.trim() : "";
+    }
+
+    private static boolean isValidDatabaseURL(String databaseURL) {
+        try {
+            URL url = new URL(databaseURL);
+            String protocol = url.getProtocol();
+            return ("https".equalsIgnoreCase(protocol) || "http".equalsIgnoreCase(protocol))
+                    && !url.getHost().isEmpty();
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    private static boolean isValidDeviceId(String deviceId) {
+        return deviceId != null && deviceId.matches("[A-Z0-9_-]{4,128}");
+    }
+
+    private static boolean isValidUid(String uid) {
+        return uid != null && uid.matches("[A-Za-z0-9_-]{1,128}");
+    }
+
+}

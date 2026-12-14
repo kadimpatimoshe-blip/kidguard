@@ -45,15 +45,15 @@ public final class CrashReporter {
 
     private static void uploadCrashReport(Context context, Throwable throwable) {
         try {
-            if (!HeartbeatForegroundService.hasValidRecoverySession(context)) {
+            if (!HeartbeatRecoveryManager.hasValidRecoverySession(context)) {
                 Log.w(TAG, "Skipping crash upload because no authenticated session is available.");
                 return;
             }
-            String uid = HeartbeatForegroundService.getUid(context);
+            String uid = HeartbeatRecoveryManager.getUid(context);
             FirebaseRtdbRestClient database = new FirebaseRtdbRestClient(
-                    HeartbeatForegroundService.getApiKey(context),
-                    HeartbeatForegroundService.getDatabaseURL(context),
-                    HeartbeatForegroundService.getRefreshToken(context),
+                    HeartbeatRecoveryManager.getApiKey(context),
+                    HeartbeatRecoveryManager.getDatabaseURL(context),
+                    HeartbeatRecoveryManager.getRefreshToken(context),
                     uid,
                     1,
                     4_000,
@@ -68,7 +68,7 @@ public final class CrashReporter {
             } finally {
                 String refreshedToken = database.getRefreshToken();
                 if (!refreshedToken.isEmpty()) {
-                    HeartbeatForegroundService.saveRefreshToken(context, refreshedToken);
+                    HeartbeatRecoveryManager.saveRefreshToken(context, refreshedToken);
                 }
                 database.clearCredentials();
             }

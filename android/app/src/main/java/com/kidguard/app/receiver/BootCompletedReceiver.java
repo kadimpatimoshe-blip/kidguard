@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-import com.kidguard.app.service.HeartbeatForegroundService;
+import com.kidguard.app.service.HeartbeatRecoveryManager;
 import com.kidguard.app.service.HeartbeatWorkScheduler;
 
 public class BootCompletedReceiver extends BroadcastReceiver {
@@ -19,9 +19,9 @@ public class BootCompletedReceiver extends BroadcastReceiver {
                 Intent.ACTION_REBOOT.equals(action);
         if (bootAction) {
             if (lockedBoot) return;
-            if (HeartbeatForegroundService.isRecoveryEnabled(context) &&
-                    !HeartbeatForegroundService.isRecoveryPaused(context) &&
-                    HeartbeatForegroundService.hasValidRecoverySession(context)) {
+            if (HeartbeatRecoveryManager.isRecoveryEnabled(context) &&
+                    !HeartbeatRecoveryManager.isRecoveryPaused(context) &&
+                    HeartbeatRecoveryManager.hasValidRecoverySession(context)) {
                 HeartbeatWorkScheduler.ensureScheduled(context);
             } else {
                 HeartbeatWorkScheduler.cancel(context);

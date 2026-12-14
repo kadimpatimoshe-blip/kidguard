@@ -7,7 +7,7 @@ import android.content.Intent;
 import android.util.Log;
 
 import com.kidguard.app.MainActivity;
-import com.kidguard.app.service.HeartbeatForegroundService;
+import com.kidguard.app.service.HeartbeatRecoveryManager;
 import com.kidguard.app.service.HeartbeatWorkScheduler;
 import com.kidguard.app.service.RemoteCommandApprovalNotification;
 
@@ -21,7 +21,7 @@ public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
         String deviceId = intent.getStringExtra(RemoteCommandApprovalNotification.EXTRA_DEVICE_ID);
         String commandId = intent.getStringExtra(RemoteCommandApprovalNotification.EXTRA_COMMAND_ID);
         if (deviceId == null ||
-                !deviceId.equals(HeartbeatForegroundService.getDeviceId(context)) ||
+                !deviceId.equals(HeartbeatRecoveryManager.getDeviceId(context)) ||
                 commandId == null || commandId.trim().isEmpty()) {
             Log.w(TAG, "Ignoring an approval action that does not match the paired device.");
             return;
@@ -30,9 +30,9 @@ public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (RemoteCommandApprovalNotification.ACTION_APPROVE.equals(action)) {
             RemoteCommandApprovalNotification.setPermanentApproval(context, deviceId, true);
-            HeartbeatForegroundService.setRemoteCommandDecision(context, commandId, true);
+            HeartbeatRecoveryManager.setRemoteCommandDecision(context, commandId, true);
         } else if (RemoteCommandApprovalNotification.ACTION_DECLINE.equals(action)) {
-            HeartbeatForegroundService.setRemoteCommandDecision(context, commandId, false);
+            HeartbeatRecoveryManager.setRemoteCommandDecision(context, commandId, false);
         } else {
             return;
         }
@@ -43,7 +43,7 @@ public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
             manager.cancel(RemoteCommandApprovalNotification.notificationId(commandId));
         }
 
-        HeartbeatForegroundService.resumeRecovery(context);
+        HeartbeatRecoveryManager.resumeRecovery(context);
         if (!HeartbeatWorkScheduler.enqueueWake(context, commandId)) {
             Log.e(TAG, "Could not queue recovery for remote command " + commandId + ".");
         }

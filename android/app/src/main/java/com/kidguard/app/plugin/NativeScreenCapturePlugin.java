@@ -26,7 +26,7 @@ import com.getcapacitor.PermissionState;
 import com.kidguard.app.service.CameraForegroundService;
 import com.kidguard.app.service.AudioForegroundService;
 import com.kidguard.app.service.HeartbeatFirebaseMessagingService;
-import com.kidguard.app.service.HeartbeatForegroundService;
+import com.kidguard.app.service.HeartbeatRecoveryManager;
 import com.kidguard.app.service.HeartbeatWorkScheduler;
 import com.kidguard.app.service.MediaProjectionForegroundService;
 import com.kidguard.app.service.NativeStreamBridge;
@@ -464,21 +464,21 @@ public class NativeScreenCapturePlugin extends Plugin {
 
         String parentUid = call.getString("parentUid");
         try {
-            HeartbeatForegroundService.setRecoveryEnabled(context, true);
-            HeartbeatForegroundService.saveCode(context, call.getString("pairingCode"));
-            HeartbeatForegroundService.saveDeviceId(context, deviceId);
-            HeartbeatForegroundService.saveUid(context, uid);
-            HeartbeatForegroundService.saveParentUid(
+            HeartbeatRecoveryManager.setRecoveryEnabled(context, true);
+            HeartbeatRecoveryManager.saveCode(context, call.getString("pairingCode"));
+            HeartbeatRecoveryManager.saveDeviceId(context, deviceId);
+            HeartbeatRecoveryManager.saveUid(context, uid);
+            HeartbeatRecoveryManager.saveParentUid(
                     context,
                     parentUid == null ? "" : parentUid.trim()
             );
-            HeartbeatForegroundService.saveToken(context, idToken);
-            HeartbeatForegroundService.saveRefreshToken(context, refreshToken);
-            HeartbeatForegroundService.saveApiKey(context, apiKey);
-            HeartbeatForegroundService.saveDatabaseURL(context, databaseURL);
-            HeartbeatForegroundService.saveIceServers(context, call.getString("iceServers"));
+            HeartbeatRecoveryManager.saveToken(context, idToken);
+            HeartbeatRecoveryManager.saveRefreshToken(context, refreshToken);
+            HeartbeatRecoveryManager.saveApiKey(context, apiKey);
+            HeartbeatRecoveryManager.saveDatabaseURL(context, databaseURL);
+            HeartbeatRecoveryManager.saveIceServers(context, call.getString("iceServers"));
             HeartbeatFirebaseMessagingService.registerCurrentToken(context);
-            HeartbeatForegroundService.resumeRecovery(context);
+            HeartbeatRecoveryManager.resumeRecovery(context);
             HeartbeatWorkScheduler.ensureScheduled(context);
             call.resolve();
         } catch (RuntimeException error) {
@@ -508,7 +508,7 @@ public class NativeScreenCapturePlugin extends Plugin {
         }
 
         try {
-            HeartbeatForegroundService.setRecoveryEnabled(context, false);
+            HeartbeatRecoveryManager.setRecoveryEnabled(context, false);
             HeartbeatWorkScheduler.cancel(context);
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to disable heartbeat recovery.", error);

@@ -47,7 +47,7 @@ public final class RemoteCommandApprovalNotification {
         String normalizedCommandId = commandId.trim();
         if (normalizedCommandId.isEmpty()) return false;
         if (isPermanentlyApproved(context, deviceId)) {
-            HeartbeatForegroundService.setRemoteCommandDecision(context, normalizedCommandId, true);
+            HeartbeatRecoveryManager.setRemoteCommandDecision(context, normalizedCommandId, true);
             return true;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

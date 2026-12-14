@@ -67,6 +67,13 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".service.HeartbeatForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync" />
+
         <receiver
             android:name=".receiver.RemoteCommandApprovalReceiver"
             android:enabled="true"

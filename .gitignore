@@ -51,3 +51,4 @@ app.*.map.json
 .widget_preview/
 .aider*
 node_modules/
+secrets/service-account.json

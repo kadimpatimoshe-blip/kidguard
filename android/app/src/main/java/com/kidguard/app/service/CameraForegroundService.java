@@ -226,7 +226,7 @@ public class CameraForegroundService extends Service {
         }
         CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
         if (service != null && service.isActiveFor(streamMode, service.deviceId)) return true;
-        if (!HeartbeatForegroundService.isRecoveryEnabled(context)) {
+        if (!HeartbeatRecoveryManager.isRecoveryEnabled(context)) {
             return true;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
@@ -291,11 +291,11 @@ public class CameraForegroundService extends Service {
         Intent startIntent = new Intent(appContext, serviceClass)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_DEVICE_ID, deviceId)
-                .putExtra(EXTRA_UID, HeartbeatForegroundService.getUid(appContext))
-                .putExtra(EXTRA_PARENT_UID, HeartbeatForegroundService.getParentUid(appContext))
-                .putExtra(EXTRA_REFRESH_TOKEN, HeartbeatForegroundService.getRefreshToken(appContext))
-                .putExtra(EXTRA_API_KEY, HeartbeatForegroundService.getApiKey(appContext))
-                .putExtra(EXTRA_DATABASE_URL, HeartbeatForegroundService.getDatabaseURL(appContext))
+                .putExtra(EXTRA_UID, HeartbeatRecoveryManager.getUid(appContext))
+                .putExtra(EXTRA_PARENT_UID, HeartbeatRecoveryManager.getParentUid(appContext))
+                .putExtra(EXTRA_REFRESH_TOKEN, HeartbeatRecoveryManager.getRefreshToken(appContext))
+                .putExtra(EXTRA_API_KEY, HeartbeatRecoveryManager.getApiKey(appContext))
+                .putExtra(EXTRA_DATABASE_URL, HeartbeatRecoveryManager.getDatabaseURL(appContext))
                 .putExtra(EXTRA_MODE, streamMode)
                 .putExtra(EXTRA_ICE_SERVERS, iceServers);
         if (cameraFacing != null && !cameraFacing.trim().isEmpty()) {
@@ -1545,9 +1545,9 @@ public class CameraForegroundService extends Service {
             renewWakeLockIfNeeded();
             ACTIVE_STREAMS.put(mode, deviceId);
             ACTIVE_SERVICE_INSTANCES.put(mode, this);
-            if (HeartbeatForegroundService.isRecoveryEnabled(this) &&
-                    !HeartbeatForegroundService.isRecoveryPaused(this) &&
-                    HeartbeatForegroundService.hasValidRecoverySession(this)) {
+            if (HeartbeatRecoveryManager.isRecoveryEnabled(this) &&
+                    !HeartbeatRecoveryManager.isRecoveryPaused(this) &&
+                    HeartbeatRecoveryManager.hasValidRecoverySession(this)) {
                 HeartbeatWorkScheduler.ensureScheduled(this);
             }
         }

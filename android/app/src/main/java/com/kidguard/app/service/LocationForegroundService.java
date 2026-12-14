@@ -138,15 +138,15 @@ public class LocationForegroundService extends Service implements LocationListen
     public void onProviderDisabled(String provider) {}
 
     private void publishLocation(Location location) {
-        String deviceId = HeartbeatForegroundService.getDeviceId(this);
+        String deviceId = HeartbeatRecoveryManager.getDeviceId(this);
         if (deviceId.isEmpty()) return;
         FirebaseRtdbRestClient client;
         try {
             client = new FirebaseRtdbRestClient(
-                    HeartbeatForegroundService.getApiKey(this),
-                    HeartbeatForegroundService.getDatabaseURL(this),
-                    HeartbeatForegroundService.getRefreshToken(this),
-                    HeartbeatForegroundService.getUid(this)
+                    HeartbeatRecoveryManager.getApiKey(this),
+                    HeartbeatRecoveryManager.getDatabaseURL(this),
+                    HeartbeatRecoveryManager.getRefreshToken(this),
+                    HeartbeatRecoveryManager.getUid(this)
             );
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "Unable to initialize location sync.", error);
@@ -177,7 +177,7 @@ public class LocationForegroundService extends Service implements LocationListen
                             .put("updatedAt", timestamp)
                             .put("ts", timestamp);
                     client.patch("devices/" + deviceId + "/location", payload);
-                    String parentUid = HeartbeatForegroundService.getParentUid(this);
+                    String parentUid = HeartbeatRecoveryManager.getParentUid(this);
                     if (!parentUid.isEmpty()) {
                         client.patch(
                                 "parents/" + parentUid + "/children/" + deviceId + "/location",
@@ -186,7 +186,7 @@ public class LocationForegroundService extends Service implements LocationListen
                     }
                     String rotatedRefreshToken = client.getRefreshToken();
                     if (!rotatedRefreshToken.isEmpty()) {
-                        HeartbeatForegroundService.saveRefreshToken(this, rotatedRefreshToken);
+                        HeartbeatRecoveryManager.saveRefreshToken(this, rotatedRefreshToken);
                     }
                 } catch (IOException | JSONException error) {
                     Log.w(TAG, "Unable to publish location fix.", error);
