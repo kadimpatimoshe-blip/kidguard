@@ -59,14 +59,15 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
                     ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                             != PackageManager.PERMISSION_GRANTED) {
                 Log.w(TAG, "Cannot show the child approval request because notifications are disabled.");
-                return;
+            } else {
+                RemoteCommandApprovalNotification.show(this, deviceId, commandId, command);
             }
-            RemoteCommandApprovalNotification.show(this, deviceId, commandId, command);
         }
 
         if (!BootCompletedReceiver.startHeartbeatService(this, "fcm-wake")) {
             Log.w(TAG, "Heartbeat wake was not started for commandId=" + commandId + ".");
         }
+        HeartbeatForegroundService.runOneShotSync(getApplicationContext());
     }
 
     public static void registerCurrentToken(Context context) {

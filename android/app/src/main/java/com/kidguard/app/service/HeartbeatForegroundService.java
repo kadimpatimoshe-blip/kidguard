@@ -107,10 +107,18 @@ public class HeartbeatForegroundService extends Service {
         } else {
             Log.i(TAG, "Restart received without an intent; using persisted heartbeat configuration.");
         }
+
+        Context appCtx = getApplicationContext();
         if (!startForegroundSafe(notification())) {
-            return START_STICKY;
+            if (isRecoveryEnabled(appCtx) &&
+                    !isRecoveryPaused(appCtx) &&
+                    hasValidRecoverySession(appCtx)) {
+                runOneShotSync(appCtx);
+                HeartbeatWorkScheduler.ensureScheduled(appCtx);
+            }
+            return START_NOT_STICKY;
         }
-        HeartbeatFirebaseMessagingService.registerCachedToken(getApplicationContext());
+        HeartbeatFirebaseMessagingService.registerCachedToken(appCtx);
 
         boolean validDeviceId = isValidDeviceId(getDeviceId(this));
         boolean validUid = isValidUid(getUid(this));
@@ -191,14 +199,8 @@ public class HeartbeatForegroundService extends Service {
                 }
                 return true;
             } catch (RuntimeException secondError) {
-                Log.w(TAG, "Unable to promote heartbeat service to foreground; scheduling recovery.", secondError);
+                Log.w(TAG, "Unable to promote heartbeat service to foreground.", secondError);
                 stopAfterForegroundStartFailure();
-                Context appCtx = getApplicationContext();
-                if (isRecoveryEnabled(appCtx) &&
-                        !isRecoveryPaused(appCtx) &&
-                        hasValidRecoverySession(appCtx)) {
-                    HeartbeatWorkScheduler.ensureScheduled(appCtx);
-                }
                 return false;
             }
         }
@@ -210,6 +212,58 @@ public class HeartbeatForegroundService extends Service {
         handler.removeCallbacks(heartbeatLoop);
         database = null;
         stopForegroundAndSelf(0);
+    }
+
+    public static void runOneShotSync(Context context) {
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        if (!isRecoveryEnabled(appContext) || isRecoveryPaused(appContext)) return;
+
+        String deviceId = getDeviceId(appContext);
+        String uid = getUid(appContext);
+        String refreshToken = getRefreshToken(appContext);
+        if (!isValidDeviceId(deviceId) || !isValidUid(uid) || refreshToken.isEmpty()) return;
+
+        final FirebaseRtdbRestClient client;
+        try {
+            client = new FirebaseRtdbRestClient(
+                    getApiKey(appContext),
+                    getDatabaseURL(appContext),
+                    refreshToken,
+                    uid
+            );
+        } catch (IllegalArgumentException error) {
+            Log.w(TAG, "Unable to initialize the one-shot heartbeat sync.", error);
+            return;
+        }
+
+        ExecutorService oneShotIo = Executors.newSingleThreadExecutor();
+        try {
+            oneShotIo.execute(() -> {
+                try {
+                    JSONObject heartbeat = heartbeatPayload(System.currentTimeMillis());
+                    client.patch("devices/" + deviceId, heartbeat);
+                    String parentUid = getParentUid(appContext);
+                    if (!parentUid.isEmpty()) {
+                        client.patch(
+                                "parents/" + parentUid + "/children/" + deviceId,
+                                heartbeat
+                        );
+                    }
+                    String rotatedRefreshToken = client.getRefreshToken();
+                    if (!rotatedRefreshToken.isEmpty()) {
+                        saveRefreshToken(appContext, rotatedRefreshToken);
+                    }
+                    Log.i(TAG, "One-shot RTDB heartbeat sync succeeded.");
+                } catch (IOException | JSONException | RuntimeException error) {
+                    Log.w(TAG, "One-shot RTDB heartbeat sync failed.", error);
+                }
+            });
+        } catch (RejectedExecutionException error) {
+            Log.w(TAG, "One-shot RTDB heartbeat sync could not be queued.", error);
+        } finally {
+            oneShotIo.shutdown();
+        }
     }
 
     private void stopService(String reason, boolean clearSession) {
@@ -902,6 +956,7 @@ public class HeartbeatForegroundService extends Service {
         if (isRecoveryEnabled(appCtx) &&
                 !isRecoveryPaused(appCtx) &&
                 hasValidRecoverySession(appCtx)) {
+            runOneShotSync(appCtx);
             HeartbeatWorkScheduler.ensureScheduled(appCtx);
         }
     }
